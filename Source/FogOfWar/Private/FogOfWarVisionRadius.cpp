@@ -74,7 +74,8 @@ namespace FogOfWarVision
 		if (InEntityManager.IsEntityValid(InEntity))
 		{
 			const FTrace* TraceFragment = InEntityManager.GetFragmentDataPtr<FTrace>(InEntity);
-			if (TraceFragment && TraceFragment->bEnable)
+			// 编辑想定时会禁用
+			if (TraceFragment /*&& TraceFragment->bEnable*/)
 			{
 				const float ModeRadiusCm = GetModeSightRadiusCm(*TraceFragment);
 				if (ModeRadiusCm > 0.0f)
@@ -97,7 +98,8 @@ namespace FogOfWarVision
 		if (InEntityManager.IsEntityValid(InEntity))
 		{
 			const FTrace* TraceFragment = InEntityManager.GetFragmentDataPtr<FTrace>(InEntity);
-			if (TraceFragment && TraceFragment->bEnable)
+			// 编辑想定时会禁用
+			if (TraceFragment /*&& TraceFragment->bEnable*/)
 			{
 				const float ModeAngleDegrees = GetModeSightAngleDegrees(*TraceFragment);
 				if (ModeAngleDegrees > 0.0f)
