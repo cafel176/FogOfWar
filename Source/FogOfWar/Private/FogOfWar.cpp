@@ -5,6 +5,11 @@
 #include "FogOfWarCanDrawFogProvider.h"
 #include "FogOfWarExploredLayerProvider.h"
 #include "FogOfWarMassBinding.h"
+#include "FogOfWarCurrentFieldProvider.h"
+#include "FogOfWarVisionRadius.h"
+#if FOW_HAS_MASSBATTLE_TRACE
+#include "Fragments/FieldTrace.h"
+#endif
 #include "Camera/CameraTypes.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -142,16 +147,14 @@ namespace
 	 * @param OutForwardDir    扇形中轴（世界 XY 单位向量）；仅在返回 true 时有效。
 	 * @param OutHalfAngleCos  cos(张角 / 2)；仅在返回 true 时有效。
 	 */
-	bool TryGetVisionSector(
-		const FMassVisionFragment* InVisionFragment,
+	bool TryResolveVisionSectorFromAngle(
+		float InSightAngleDegrees,
 		const FMassEntityManager& InEntityManager,
 		const FMassEntityHandle InEntity,
 		FVector2D& OutForwardDir,
 		float& OutHalfAngleCos)
 	{
-		if (!InVisionFragment
-			|| !(InVisionFragment->SightAngleDegrees > 0.0f)
-			|| InVisionFragment->SightAngleDegrees >= 360.0f)
+		if (!(InSightAngleDegrees > 0.0f) || InSightAngleDegrees >= 360.0f)
 		{
 			return false;
 		}
@@ -181,8 +184,27 @@ namespace
 		}
 
 		OutForwardDir = Forward;
-		OutHalfAngleCos = FMath::Cos(FMath::DegreesToRadians(InVisionFragment->SightAngleDegrees * 0.5f));
+		OutHalfAngleCos = FMath::Cos(FMath::DegreesToRadians(InSightAngleDegrees * 0.5f));
 		return true;
+	}
+
+	bool TryGetVisionSector(
+		const FMassVisionFragment* InVisionFragment,
+		const FMassEntityManager& InEntityManager,
+		const FMassEntityHandle InEntity,
+		FVector2D& OutForwardDir,
+		float& OutHalfAngleCos)
+	{
+		if (!InVisionFragment)
+		{
+			return false;
+		}
+		return TryResolveVisionSectorFromAngle(
+			InVisionFragment->SightAngleDegrees,
+			InEntityManager,
+			InEntity,
+			OutForwardDir,
+			OutHalfAngleCos);
 	}
 
 	/**
@@ -274,6 +296,132 @@ namespace
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * 场域链视野源判定：按 FFieldTrace::FieldIndex == InFieldIndex 查找实体 FFieldTraces.Traces 中的场域配置，
+	 * 用独立的场域揭雾解析与扇形判据给出视野源。与物理链的 TryGetVisionSourceRadius
+	 * 完全分开，后续场域链可以独立演化规则。
+	 */
+	bool TryGetFieldVisionSourceRadius(
+		const FMassEntityManager& InEntityManager,
+		const FAgentGridData& InAgentData,
+		int32 InFieldIndex,
+		int32 InTeamIndex,
+		float InRadiusPaddingCm,
+		float& OutRadiusCm,
+		int32* OutTeamIndex = nullptr,
+		float* OutSightRadiusCm = nullptr,
+		FVector2D* OutForwardDir = nullptr,
+		float* OutHalfAngleCos = nullptr)
+	{
+#if FOW_HAS_MASSBATTLE_TRACE
+		// InFieldIndex 是场域编号（= CurrentField），按 FFieldTrace::FieldIndex 匹配。
+		if (InFieldIndex <= 0 || !InEntityManager.IsEntityValid(InAgentData.EntityHandle))
+		{
+			return false;
+		}
+
+		const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InAgentData.EntityHandle);
+		if (!FieldTraces)
+		{
+			return false;
+		}
+		const FFieldTrace* MatchedFieldTrace = nullptr;
+		for (const FFieldTrace& Candidate : FieldTraces->Traces)
+		{
+			if (Candidate.FieldIndex == InFieldIndex)
+			{
+				MatchedFieldTrace = &Candidate;
+				break;
+			}
+		}
+		if (!MatchedFieldTrace || !MatchedFieldTrace->bEnable)
+		{
+			return false;
+		}
+
+		if (InTeamIndex != INDEX_NONE || OutTeamIndex != nullptr)
+		{
+			const FOW_TEAM_FRAGMENT* TeamFragment = InEntityManager.GetFragmentDataPtr<FOW_TEAM_FRAGMENT>(InAgentData.EntityHandle);
+			const int32 AgentTeamIndex = TeamFragment ? FOW_GET_TEAM_INDEX(*TeamFragment) : INDEX_NONE;
+			if (OutTeamIndex)
+			{
+				*OutTeamIndex = AgentTeamIndex;
+			}
+			if (InTeamIndex != INDEX_NONE && AgentTeamIndex != InTeamIndex)
+			{
+				return false;
+			}
+		}
+
+		const UMinimapDataSubsystem* MinimapSubsystem = UMinimapDataSubsystem::Get();
+		const float FallbackRadius = MinimapSubsystem ? MinimapSubsystem->DefaultMassBattleSightRadius : 1024.0f;
+		const float SightRadius = FogOfWarVision::ResolveFieldSightRadiusCm(
+			InEntityManager, InAgentData.EntityHandle, InFieldIndex, FallbackRadius);
+		if (SightRadius <= 0.0f)
+		{
+			return false;
+		}
+
+		OutRadiusCm = SightRadius + InRadiusPaddingCm;
+		if (OutSightRadiusCm)
+		{
+			*OutSightRadiusCm = SightRadius;
+		}
+
+		if (OutForwardDir || OutHalfAngleCos)
+		{
+			const float SightAngleDegrees = FogOfWarVision::ResolveFieldSightAngleDegrees(
+				InEntityManager, InAgentData.EntityHandle, InFieldIndex, 360.0f);
+
+			FVector2D ForwardDir(1.0, 0.0);
+			float HalfAngleCos = 2.0f;
+			TryResolveVisionSectorFromAngle(
+				SightAngleDegrees, InEntityManager, InAgentData.EntityHandle, ForwardDir, HalfAngleCos);
+
+			if (OutForwardDir)
+			{
+				*OutForwardDir = ForwardDir;
+			}
+			if (OutHalfAngleCos)
+			{
+				*OutHalfAngleCos = HalfAngleCos;
+			}
+		}
+		return true;
+#else
+		(void)InEntityManager; (void)InAgentData; (void)InFieldIndex; (void)InTeamIndex; (void)InRadiusPaddingCm;
+		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos;
+		return false;
+#endif
+	}
+
+	/**
+	 * 当前显示场域的统一入口：0 = 物理域（FMassVisionFragment 链），1..N = 场域链。
+	 * 每个域只管理自己的视野/显隐，绝不求并集。
+	 */
+	bool TryGetActiveVisionSource(
+		const FMassEntityManager& InEntityManager,
+		const FAgentGridData& InAgentData,
+		int32 InCurrentField,
+		int32 InTeamIndex,
+		float InRadiusPaddingCm,
+		float& OutRadiusCm,
+		int32* OutTeamIndex = nullptr,
+		float* OutSightRadiusCm = nullptr,
+		FVector2D* OutForwardDir = nullptr,
+		float* OutHalfAngleCos = nullptr)
+	{
+		if (InCurrentField <= 0)
+		{
+			return TryGetVisionSourceRadius(
+				InEntityManager, InAgentData, InTeamIndex, InRadiusPaddingCm,
+				OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos);
+		}
+		return TryGetFieldVisionSourceRadius(
+			InEntityManager, InAgentData, InCurrentField, InTeamIndex, InRadiusPaddingCm,
+			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos);
 	}
 }
 
@@ -573,6 +721,9 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 
 	// 走到这里视角队伍一定是一个具体队伍（INDEX_NONE 与 127 都已在上面返回），因此视野源**总是**
 	// 按队伍过滤：只收集与本地玩家同队的单位视野，避免敌方单位周围也被揭雾。
+	// 当前显示场域：0 = 物理域（原 FTrace/FMassVisionFragment 链），1..N = 场域链。
+	// 每个域只发布自己的视野源，不做并集；切换 CurrentField 即切换整条显示/显隐链。
+	const int32 CurrentField = FMath::Max(0, FFogOfWarCurrentFieldProvider::GetCurrentField(this));
 
 	// 视图剔除平面每帧只构建一次，供全部视野源复用。开关关闭或相机不可用时平面为空，
 	// IsVisionSourcePossiblyVisible 恒返回 true，收集循环里不需要再为开关分支。
@@ -588,7 +739,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	TArray<FVector4f> CellDirs;
 
 	const double CollectStartTime = FPlatformTime::Seconds();
-	auto UploadCellVisionSources = [this, SafeMaxSources, ViewingTeamIndex, &EntityManager, &VisitedCells, &VisitedAgents, &ViewCullPlanes, bUseViewCulling, &CulledSources, &ContainedSources, &CellSources, &CellDirs](const FHashGridAgentCell& Cell)
+	auto UploadCellVisionSources = [this, SafeMaxSources, ViewingTeamIndex, CurrentField, &EntityManager, &VisitedCells, &VisitedAgents, &ViewCullPlanes, bUseViewCulling, &CulledSources, &ContainedSources, &CellSources, &CellDirs](const FHashGridAgentCell& Cell)
 	{
 		if (SceneGpuVisionSources.Num() >= SafeMaxSources)
 		{
@@ -618,9 +769,10 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			// TryGetVisionSourceRadius 内部，这里不再单独查一次碎片（见该函数的参数说明）。
 			FVector2D SectorForward(1.0, 0.0);
 			float SectorHalfAngleCos = 2.0f;
-			if (!TryGetVisionSourceRadius(
+			if (!TryGetActiveVisionSource(
 				EntityManager,
 				AgentData,
+				CurrentField,
 				ViewingTeamIndex,
 				SceneGpuVisionSourceRadiusPadding,
 				UploadRadius,
@@ -838,8 +990,9 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 	FVector2D FieldWorldMin = GridBottomLeftWorldLocation;
 	FVector2D FieldWorldSize = GridSize;
 
+	const int32 CurrentField = FMath::Max(0, FFogOfWarCurrentFieldProvider::GetCurrentField(this));
 	FFogOfWarExploredLayerView ExploredView;
-	if (FFogOfWarExploredLayerProvider::GetExploredLayer(ViewingTeamIndex, ExploredView))
+	if (FFogOfWarExploredLayerProvider::GetExploredLayer(ViewingTeamIndex, CurrentField, ExploredView))
 	{
 		FieldWorldMin = ExploredView.WorldMin;
 		FieldWorldSize = ExploredView.WorldSize;
@@ -912,8 +1065,11 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 		VisionFieldTexture);
 }
 
-int32 AFogOfWar::CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& OutSourcesByTeam, int32 InTeamCount, int32* OutHighestTeamIndexSeen) const
+int32 AFogOfWar::CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& OutSourcesByTeam, int32 InTeamCount, int32* OutHighestTeamIndexSeen, int32 InFieldIndex) const
 {
+	const int32 ActiveField = (InFieldIndex >= 0)
+		? InFieldIndex
+		: FMath::Max(0, FFogOfWarCurrentFieldProvider::GetCurrentField(this));
 	const int32 SafeTeamCount = FMath::Max(0, InTeamCount);
 
 	// 输出整体覆盖：桶数 = 队伍数（不足的队伍就是空桶，调用方据此跳过该队）。
@@ -967,9 +1123,10 @@ int32 AFogOfWar::CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& Ou
 				float SightRadiusCm = 0.0f;
 				FVector2D SectorForward(1.0, 0.0);
 				float SectorHalfAngleCos = 2.0f;
-				if (!TryGetVisionSourceRadius(
+				if (!TryGetActiveVisionSource(
 					EntityManager,
 					AgentData,
+					ActiveField,
 					INDEX_NONE,
 					SceneGpuVisionSourceRadiusPadding,
 					RadiusCm,

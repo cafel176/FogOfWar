@@ -6,6 +6,7 @@
 
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/Trace.h"
+#include "Fragments/FieldTrace.h"
 #include "MassBattleEnums.h"
 #endif
 
@@ -112,6 +113,88 @@ namespace FogOfWarVision
 
 		// 没有索敌配置 / 该模式无张角 / 未开启 MassBattle 绑定 → 全向。
 		// 调用方传 360，渲染侧据此走"圆盘"分支，行为与旧的圆形揭雾完全一致。
+		return InFallbackDegrees;
+	}
+
+	float ResolveFieldSightRadiusCm(
+		const FMassEntityManager& InEntityManager,
+		const FMassEntityHandle InEntity,
+		int32 FieldIndex,
+		float InFallbackCm)
+	{
+#if FOW_HAS_MASSBATTLE_TRACE
+		if (FieldIndex > 0 && InEntityManager.IsEntityValid(InEntity))
+		{
+			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
+			if (FieldTraces)
+			{
+				// 按配置 FieldIndex 匹配，不按数组顺序。
+				const FFieldTrace* Match = nullptr;
+				for (const FFieldTrace& Candidate : FieldTraces->Traces)
+				{
+					if (Candidate.FieldIndex == FieldIndex)
+					{
+						Match = &Candidate;
+						break;
+					}
+				}
+				if (Match)
+				{
+					if (Match->Mode == ETraceMode::SectorTraceByTraits)
+					{
+						const float Radius = Match->SectorTrace.Common.TraceRadius;
+						if (Radius > 0.0f)
+						{
+							return Radius;
+						}
+					}
+				}
+			}
+		}
+#else
+		(void)InEntityManager; (void)InEntity; (void)FieldIndex;
+#endif
+		return InFallbackCm;
+	}
+
+	float ResolveFieldSightAngleDegrees(
+		const FMassEntityManager& InEntityManager,
+		const FMassEntityHandle InEntity,
+		int32 FieldIndex,
+		float InFallbackDegrees)
+	{
+#if FOW_HAS_MASSBATTLE_TRACE
+		if (FieldIndex > 0 && InEntityManager.IsEntityValid(InEntity))
+		{
+			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
+			if (FieldTraces)
+			{
+				// 按配置 FieldIndex 匹配，不按数组顺序。
+				const FFieldTrace* Match = nullptr;
+				for (const FFieldTrace& Candidate : FieldTraces->Traces)
+				{
+					if (Candidate.FieldIndex == FieldIndex)
+					{
+						Match = &Candidate;
+						break;
+					}
+				}
+				if (Match)
+				{
+					if (Match->Mode == ETraceMode::SectorTraceByTraits)
+					{
+						const float Angle = Match->SectorTrace.Common.TraceAngle;
+						if (Angle > 0.0f)
+						{
+							return Angle;
+						}
+					}
+				}
+			}
+		}
+#else
+		(void)InEntityManager; (void)InEntity; (void)FieldIndex;
+#endif
 		return InFallbackDegrees;
 	}
 }

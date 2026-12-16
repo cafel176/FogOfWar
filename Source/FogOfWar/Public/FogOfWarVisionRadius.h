@@ -68,4 +68,18 @@ namespace FogOfWarVision
 		const FMassEntityManager& InEntityManager,
 		const FMassEntityHandle InEntity,
 		float InFallbackDegrees);
+
+	/** 场域链揭雾半径解析（与物理链独立实现，便于后续场域规则分化）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）。 */
+	FOGOFWAR_API float ResolveFieldSightRadiusCm(
+		const FMassEntityManager& InEntityManager,
+		const FMassEntityHandle InEntity,
+		int32 FieldIndex,
+		float InFallbackCm);
+
+	/** 场域链揭雾张角解析（与物理链独立实现）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）。 */
+	FOGOFWAR_API float ResolveFieldSightAngleDegrees(
+		const FMassEntityManager& InEntityManager,
+		const FMassEntityHandle InEntity,
+		int32 FieldIndex,
+		float InFallbackDegrees);
 }

@@ -20,7 +20,7 @@ bool FFogOfWarExploredLayerProvider::IsRegistered()
 	return GFogOfWarExploredLayerProvider.IsBound();
 }
 
-bool FFogOfWarExploredLayerProvider::GetExploredLayer(int32 TeamIndex, FFogOfWarExploredLayerView& OutView)
+bool FFogOfWarExploredLayerProvider::GetExploredLayer(int32 TeamIndex, int32 FieldIndex, FFogOfWarExploredLayerView& OutView)
 {
 	// 没有明确的观察队伍就没有明确的探索层：探索层是逐队累积的，随便挑一支队伍的历史
 	// 会在观察队伍切换时把另一支队伍的灰雾画出来 —— 宁可退化到二态雾。
@@ -35,7 +35,7 @@ bool FFogOfWarExploredLayerProvider::GetExploredLayer(int32 TeamIndex, FFogOfWar
 	}
 
 	FFogOfWarExploredLayerView View;
-	if (!GFogOfWarExploredLayerProvider.Execute(TeamIndex, View) || !View.IsValid())
+	if (!GFogOfWarExploredLayerProvider.Execute(TeamIndex, FieldIndex, View) || !View.IsValid())
 	{
 		return false;
 	}

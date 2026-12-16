@@ -61,7 +61,7 @@ struct FFogOfWarExploredLayerView
  * @details 入参为队伍下标（与 FFogOfWarViewingTeamProvider 同口径），
  *          返回是否成功填充 OutView；返回 false 表示“该队伍此刻没有可用的探索层”。
  */
-DECLARE_DELEGATE_RetVal_TwoParams(bool, FFogOfWarGetExploredLayerDelegate, int32 /* TeamIndex */, FFogOfWarExploredLayerView& /* OutView */);
+DECLARE_DELEGATE_RetVal_ThreeParams(bool, FFogOfWarGetExploredLayerDelegate, int32 /* TeamIndex */, int32 /* FieldIndex */, FFogOfWarExploredLayerView& /* OutView */);
 
 /**
  * @class FFogOfWarExploredLayerProvider
@@ -105,5 +105,5 @@ struct FOGOFWAR_API FFogOfWarExploredLayerProvider
 	 * @return      bool
 	 * @retval      true 表示 OutView 已填充且可用。
 	 */
-	static bool GetExploredLayer(int32 TeamIndex, FFogOfWarExploredLayerView& OutView);
+	static bool GetExploredLayer(int32 TeamIndex, int32 FieldIndex, FFogOfWarExploredLayerView& OutView);
 };

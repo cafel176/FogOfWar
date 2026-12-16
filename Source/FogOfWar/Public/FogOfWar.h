@@ -330,7 +330,7 @@ public:
 	 *                                      供调用方自检"是否有队伍的视野超出了已配置队伍数"。
 	 * @return      收集到的视野源总数（各桶之和；不含越界队伍与无队伍碎片的 Agent）。
 	 */
-	int32 CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& OutSourcesByTeam, int32 InTeamCount, int32* OutHighestTeamIndexSeen = nullptr) const;
+	int32 CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& OutSourcesByTeam, int32 InTeamCount, int32* OutHighestTeamIndexSeen = nullptr, int32 InFieldIndex = INDEX_NONE) const;
 	//~ End Core Logic Functions
 
 public:
