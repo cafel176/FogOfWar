@@ -28,6 +28,9 @@ struct FFogOfWarSceneFogSettings
 	/// @brief 已探索、但当前不可见区域的亮度 —— 经典的“灰雾”。必须 >= NotVisibleRegionBrightness 才有意义。
 	float ExploredRegionBrightness = 0.35f;
 
+	/// @brief 当前场域对应的雾色（FFieldInfo::PreviewColor）；用于替代原来的灰度雾。
+	FLinearColor FieldColor = FLinearColor::White;
+
 	/// @brief 雾层自身的不透明度：0 = 完全透明（看不见雾），1 = 完全不透明（按上面的亮度压暗）。
 	/// @details 与两个 Brightness 正交：那两个决定“被遮住的地方压多暗”，本参数决定“这层遮蔽有多浓”。
 	float Opacity = 0.5f;

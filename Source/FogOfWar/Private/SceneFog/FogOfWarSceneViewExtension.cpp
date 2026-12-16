@@ -228,6 +228,9 @@ public:
 		SHADER_PARAMETER(float, SceneFogNotVisibleRegionBrightness)
 		SHADER_PARAMETER(float, SceneFogExploredRegionBrightness)
 
+		/** 当前场域对应的雾色（RGB；A 未使用）。 */
+		SHADER_PARAMETER(FVector4f, SceneFogFieldColor)
+
 		/** 雾层自身的不透明度：0 = 完全透出场景色，1 = 完全不透明（按上面的亮度压暗）。 */
 		SHADER_PARAMETER(float, SceneFogOpacity)
 	END_SHADER_PARAMETER_STRUCT()
@@ -614,6 +617,11 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 		CompositePSParameters.SceneFogNotVisibleRegionBrightness,
 		1.0f);
 	CompositePSParameters.SceneFogOpacity = FMath::Clamp(RenderThreadSettings.Opacity, 0.0f, 1.0f);
+	CompositePSParameters.SceneFogFieldColor = FVector4f(
+		RenderThreadSettings.FieldColor.R,
+		RenderThreadSettings.FieldColor.G,
+		RenderThreadSettings.FieldColor.B,
+		1.0f);
 
 	const FIntRect OutputRect = Output.ViewRect;
 

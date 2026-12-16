@@ -227,6 +227,9 @@ float SceneFogNotVisibleRegionBrightness;
 // 已探索、但当前不可见区域的亮度：经典的"灰雾"。
 float SceneFogExploredRegionBrightness;
 
+// 当前场域对应的雾色（RGB，来自 FFieldInfo::PreviewColor），用于替代原来的灰度雾。
+float4 SceneFogFieldColor;
+
 // 雾层自身的不透明度：0 = 完全透明（画面就是原始场景色，看不出有雾），1 = 完全不透明（完全按亮度压暗）。
 // 它与上面两个亮度是正交的两件事：亮度决定"被遮住的地方压多暗"，本参数决定"这层遮蔽本身有多浓"。
 float SceneFogOpacity;
@@ -350,16 +353,15 @@ float4 CompositePS(FCompositeVSToPS Input) : SV_Target0
 		Explored = saturate(Field.g);
 	}
 
-	// 三态合成：从未探索 → 压到 NotVisibleRegionBrightness；探索过但当前不可见 → 抬到
-	// ExploredRegionBrightness；当前可见 → 原色。两次 lerp 的先后无关紧要（两个量互相独立），
-	// 取 Coverage 在后是为了让"当前可见"永远赢过"已探索"。
+	// 三态合成：从未探索 → NotVisibleRegionBrightness；探索过但当前不可见 → ExploredRegionBrightness；
+	// 当前可见 → 原色。雾层不再用灰色压暗，而是用当前场域对应的颜色（SceneFogFieldColor）按同一亮度档着色，
+	// 当前可见像素（Coverage = 1）保持原始场景色。
 	float Brightness = SceneFogNotVisibleRegionBrightness;
 	Brightness = lerp(Brightness, SceneFogExploredRegionBrightness, Explored);
-	Brightness = lerp(Brightness, 1.0, Coverage);
-
-	const float3 FoggedColor = SceneColor.rgb * Brightness;
+	const float3 FogColor = SceneFogFieldColor.rgb * Brightness;
+	const float3 FoggedColor = lerp(FogColor, SceneColor.rgb, Coverage);
 
 	// 浓度：不透明度为 0 时这一层完全透出场景色，为 1 时才是上面那套完整的三态遮蔽。
-	// 当前可见的像素 Brightness 恒为 1（FoggedColor == SceneColor），因此这里只改变被遮蔽的像素。
+	// 当前可见的像素 Coverage 恒为 1（FoggedColor == SceneColor），因此这里只改变被遮蔽的像素。
 	return float4(lerp(SceneColor.rgb, FoggedColor, SceneFogOpacity), SceneColor.a);
 }

@@ -6,6 +6,7 @@
 #include "FogOfWarExploredLayerProvider.h"
 #include "FogOfWarMassBinding.h"
 #include "FogOfWarCurrentFieldProvider.h"
+#include "FogOfWarFieldColorProvider.h"
 #include "FogOfWarVisionRadius.h"
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/FieldTrace.h"
@@ -993,6 +994,7 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 	FVector2D FieldWorldSize = GridSize;
 
 	const int32 CurrentField = FMath::Max(0, FFogOfWarCurrentFieldProvider::GetCurrentField(this));
+	const FLinearColor CurrentFieldColor = FFogOfWarFieldColorProvider::GetFieldColor(this, CurrentField);
 	FFogOfWarExploredLayerView ExploredView;
 	if (FFogOfWarExploredLayerProvider::GetExploredLayer(ViewingTeamIndex, CurrentField, ExploredView))
 	{
@@ -1034,6 +1036,7 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 	Settings.NotVisibleRegionBrightness = FMath::Clamp(NotVisibleRegionBrightness, 0.0f, 1.0f);
 	Settings.ExploredRegionBrightness = FMath::Clamp(ExploredRegionBrightness, 0.0f, 1.0f);
 	Settings.Opacity = FMath::Clamp(SceneFogOpacity, 0.0f, 1.0f);
+	Settings.FieldColor = CurrentFieldColor;
 	Settings.PlaneZ = SceneFogWorldPlaneZ;
 
 	// 视野场几何算**一次**、用两处：① 决定持久 RT 要不要重建（打包趟的输出尺寸就来自它）；
