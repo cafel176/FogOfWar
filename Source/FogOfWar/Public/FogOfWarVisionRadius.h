@@ -28,9 +28,9 @@ namespace FogOfWarVision
 	 *
 	 *          以下情况一律回退到 InFallbackCm：
 	 *          ① 实体没有 FTrace（例如非 MassBattle Agent、用 UMassVisionTrait 手工配置的单位）；
-	 *          ② FTrace::bEnable == false（该单位不索敌）；
-	 *          ③ 取到的半径 <= 0（配置为 0 表示不揭雾，交由调用方的回退值兜底）；
-	 *          ④ FogOfWar 未开启 MassBattle 绑定（FOW_HAS_MASSBATTLE_TRACE == 0）。
+	 *          ② 取到的半径 <= 0（配置为 0 表示不揭雾，交由调用方的回退值兜底）；
+	 *          ③ FogOfWar 未开启 MassBattle 绑定（FOW_HAS_MASSBATTLE_TRACE == 0）。
+	 *          注意：FTrace::bEnable 只控制索敌是否执行，不参与揭雾判定（关闭索敌后迷雾视野仍保留）。
 	 *
 	 * @param InEntityManager 实体管理器（只读）。
 	 * @param InEntity        目标实体句柄。
@@ -56,8 +56,9 @@ namespace FogOfWarVision
 	 *          "揭雾扇形"与"索敌扇形"不会出现半径一个模式、角度另一个模式的错配。
 	 *
 	 *          以下情况一律回退到 InFallbackDegrees（调用方通常传 360，即退化为圆形）：
-	 *          ① 实体没有 FTrace；② FTrace::bEnable == false；③ 取到的张角 <= 0；
-	 *          ④ FogOfWar 未开启 MassBattle 绑定（FOW_HAS_MASSBATTLE_TRACE == 0）。
+	 *          ① 实体没有 FTrace；② 取到的张角 <= 0；
+	 *          ③ FogOfWar 未开启 MassBattle 绑定（FOW_HAS_MASSBATTLE_TRACE == 0）。
+	 *          注意：FTrace::bEnable 只控制索敌是否执行，不参与揭雾判定（关闭索敌后迷雾视野仍保留）。
 	 *
 	 * @param InEntityManager 实体管理器（只读）。
 	 * @param InEntity        目标实体句柄。
@@ -69,14 +70,14 @@ namespace FogOfWarVision
 		const FMassEntityHandle InEntity,
 		float InFallbackDegrees);
 
-	/** 场域链揭雾半径解析（与物理链独立实现，便于后续场域规则分化）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）。 */
+	/** 场域链揭雾半径解析（与物理链独立实现，便于后续场域规则分化）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）；FFieldTrace::bEnable 不影响揭雾。 */
 	FOGOFWAR_API float ResolveFieldSightRadiusCm(
 		const FMassEntityManager& InEntityManager,
 		const FMassEntityHandle InEntity,
 		int32 FieldIndex,
 		float InFallbackCm);
 
-	/** 场域链揭雾张角解析（与物理链独立实现）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）。 */
+	/** 场域链揭雾张角解析（与物理链独立实现）。InFieldIndex 为 FFieldTrace::FieldIndex（= CurrentField，非数组下标）；FFieldTrace::bEnable 不影响揭雾。 */
 	FOGOFWAR_API float ResolveFieldSightAngleDegrees(
 		const FMassEntityManager& InEntityManager,
 		const FMassEntityHandle InEntity,

@@ -336,10 +336,12 @@ namespace
 				break;
 			}
 		}
-		if (!MatchedFieldTrace || !MatchedFieldTrace->bEnable)
+		if (!MatchedFieldTrace)
 		{
 			return false;
 		}
+		// 与物理链 FTrace 同口径：bEnable 只控制是否执行索敌，不关闭战争迷雾视野。
+		// 编辑模式/临时禁用索敌时会把 bEnable 置 false，迷雾仍需按该场域的半径与张角继续显示。
 
 		if (InTeamIndex != INDEX_NONE || OutTeamIndex != nullptr)
 		{
