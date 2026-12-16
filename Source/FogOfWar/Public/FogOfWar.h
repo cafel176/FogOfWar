@@ -376,9 +376,12 @@ public:
 	///          下一帧换回上一帧的缓冲继续复用，因此稳态下不产生分配。
 	TArray<FVector4f> SceneGpuVisionSources;
 
-	/// @brief 同一批视野源的 CPU 版本：圆 (CenterX, CenterY, 真实视距 cm) 与扇形 (ForwardX, ForwardY, cos 半角)。
+	/// @brief 同一批视野源的 CPU 版本：圆 (CenterX, CenterY, 真实视距 cm, MaxLastCommandAge)
+	///        与扇形 (ForwardX, ForwardY, cos 半角, 未用)。
 	/// @details 与 SceneGpuVisionSources 同源同序，但用**未加余量**的视距、且收集于视图剔除之前；
 	///          每帧随快照一起发布给 MassBattle 的视野源查询集（见 FMassBattleVisionSourceSet）。
+	///          圆的 w 分量是场域视野源的 FFieldTrace::MaxLastCommandAge（物理链恒为 0），
+	///          用于按目标指令新鲜度过滤可见性。
 	///          之所以用 `FVector4f` 而不是那边的结构体：**本头文件是公开头**，不应依赖 MassBattle
 	///          的类型（它对本插件是私有依赖）—— 发布时在 .cpp 里按两条数组转交。
 	TArray<FVector4f> CpuVisionSourceCircles;

@@ -227,6 +227,8 @@ namespace
 	 *                          两个扇形输出必须**成对请求**：只有请求了才多读一次朝向碎片 ——
 	 *                          渲染热路径在不需要扇形时（例如将来某条只关心半径的消费者）
 	 *                          不会为此付出朝向查询的代价。
+	 * @param OutMaxLastCommandAge 可选输出：该视野源所属场域的 FFieldTrace::MaxLastCommandAge
+	 *                          （物理链恒为 0 = 不限制；场域链取匹配到的 FFieldTrace 配置）。
 	 * @return 是否为有效视野源。
 	 */
 	bool TryGetVisionSourceRadius(
@@ -238,8 +240,15 @@ namespace
 		int32* OutTeamIndex = nullptr,
 		float* OutSightRadiusCm = nullptr,
 		FVector2D* OutForwardDir = nullptr,
-		float* OutHalfAngleCos = nullptr)
+		float* OutHalfAngleCos = nullptr,
+		float* OutMaxLastCommandAge = nullptr)
 	{
+		if (OutMaxLastCommandAge)
+		{
+			// 物理视野链（FTrace / FMassVisionFragment）不受 MaxLastCommandAge 限制。
+			*OutMaxLastCommandAge = 0.0f;
+		}
+
 		if (!InEntityManager.IsEntityValid(InAgentData.EntityHandle))
 		{
 			return false;
@@ -314,7 +323,8 @@ namespace
 		int32* OutTeamIndex = nullptr,
 		float* OutSightRadiusCm = nullptr,
 		FVector2D* OutForwardDir = nullptr,
-		float* OutHalfAngleCos = nullptr)
+		float* OutHalfAngleCos = nullptr,
+		float* OutMaxLastCommandAge = nullptr)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
 		// InFieldIndex 是场域编号（= CurrentField），按 FFieldTrace::FieldIndex 匹配。
@@ -340,6 +350,12 @@ namespace
 		if (!MatchedFieldTrace)
 		{
 			return false;
+		}
+		if (OutMaxLastCommandAge)
+		{
+			// 目标指令新鲜度限制：场域视野源的可见性查询会按这条值过滤目标（物理链不经过这里）。
+			// 友军索敌场域不参与敌方目标追踪，其 MaxLastCommandAge 不作用于敌方可见性。
+			*OutMaxLastCommandAge = MatchedFieldTrace->bTraceFriendly ? 0.0f : MatchedFieldTrace->MaxLastCommandAge;
 		}
 		// 与物理链 FTrace 同口径：bEnable 只控制是否执行索敌，不关闭战争迷雾视野。
 		// 编辑模式/临时禁用索敌时会把 bEnable 置 false，迷雾仍需按该场域的半径与张角继续显示。
@@ -395,7 +411,7 @@ namespace
 		return true;
 #else
 		(void)InEntityManager; (void)InAgentData; (void)InFieldIndex; (void)InTeamIndex; (void)InRadiusPaddingCm;
-		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos;
+		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos; (void)OutMaxLastCommandAge;
 		return false;
 #endif
 	}
@@ -414,17 +430,18 @@ namespace
 		int32* OutTeamIndex = nullptr,
 		float* OutSightRadiusCm = nullptr,
 		FVector2D* OutForwardDir = nullptr,
-		float* OutHalfAngleCos = nullptr)
+		float* OutHalfAngleCos = nullptr,
+		float* OutMaxLastCommandAge = nullptr)
 	{
 		if (InCurrentField <= 0)
 		{
 			return TryGetVisionSourceRadius(
 				InEntityManager, InAgentData, InTeamIndex, InRadiusPaddingCm,
-				OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos);
+				OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge);
 		}
 		return TryGetFieldVisionSourceRadius(
 			InEntityManager, InAgentData, InCurrentField, InTeamIndex, InRadiusPaddingCm,
-			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos);
+			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge);
 	}
 }
 
@@ -772,6 +789,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			// TryGetVisionSourceRadius 内部，这里不再单独查一次碎片（见该函数的参数说明）。
 			FVector2D SectorForward(1.0, 0.0);
 			float SectorHalfAngleCos = 2.0f;
+			float SourceMaxLastCommandAge = 0.0f;
 			if (!TryGetActiveVisionSource(
 				EntityManager,
 				AgentData,
@@ -782,7 +800,8 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 				/*OutTeamIndex=*/nullptr,
 				&SightRadiusCm,
 				&SectorForward,
-				&SectorHalfAngleCos))
+				&SectorHalfAngleCos,
+				&SourceMaxLastCommandAge))
 			{
 				continue;
 			}
@@ -795,11 +814,13 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			//    留的缓冲，拿它判可见性等于凭空放大视野；
 			// ② 排在**视图剔除之前**：被剔除的源不可能影响任何输出像素（对 GPU 场而言），但对"某点在不在
 			//    视野内"这个问题它们依然有效，保留只会多判一点可见 —— 方向安全（宁可多画，不要凭空少画）；
-			// ③ 扇形参数直接复用同一次解析的结果：GPU 场与 CPU 判定用的是同一个形状，不会各判一套。
+			// ③ 扇形参数直接复用同一次解析的结果：GPU 场与 CPU 判定用的是同一个形状，不会各判一套；
+			// ④ 圆的 w 分量携带该源所属场域的 MaxLastCommandAge（物理链恒为 0），供 CPU 可见性查询
+			//    按目标 FCommunication::LastCommandTime 过滤（场域索敌同一条规则）。
 			// 两条数组同长同序；全向源写 (0,0,2) 哨兵，与 GPU 缓冲里的约定逐字一致。
 			CpuVisionSourceCircles.Add(FVector4f(
 				static_cast<float>(WorldLocation.X), static_cast<float>(WorldLocation.Y),
-				SightRadiusCm, 0.0f));
+				SightRadiusCm, SourceMaxLastCommandAge));
 			CpuVisionSourceDirs.Add((SectorHalfAngleCos < 1.0f)
 				? FVector4f(
 					static_cast<float>(SectorForward.X), static_cast<float>(SectorForward.Y),
@@ -973,6 +994,7 @@ void AFogOfWar::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	// 表现为"敌人凭空消失一片"，而且不会有任何报错。
 	FMassBattleFogVisionFieldProvider::Reset();
 	FMassBattleFogVisionFieldProvider::ClearVisionSources();
+	FMassBattleCommunicationRevealProvider::Reset();
 
 	Super::EndPlay(EndPlayReason);
 }
