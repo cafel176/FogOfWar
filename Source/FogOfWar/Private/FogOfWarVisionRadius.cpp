@@ -7,6 +7,7 @@
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/Trace.h"
 #include "Fragments/FieldTrace.h"
+#include "Fragments/Communication.h"
 #include "MassBattleEnums.h"
 #endif
 
@@ -15,6 +16,12 @@ namespace FogOfWarVision
 #if FOW_HAS_MASSBATTLE_TRACE
 	namespace
 	{
+		bool PublishesVision(const FFieldTrace& Trace, int32 Index, const FMassEntityManager& Manager, FMassEntityHandle Entity)
+		{
+			const FCommunication* Radio = Trace.bUseCommunicationBand ? Manager.GetFragmentDataPtr<FCommunication>(Entity) : nullptr;
+			return !Trace.bRequireSharedDetection && Trace.ResolveFieldIndex(Radio ? Radio->FieldIndex : 1) == Index;
+		}
+
 		/**
 		 * 索敌模式 → 该模式实际生效的揭雾半径（映射表）。
 		 * @param InTrace 实体的索敌配置。
@@ -132,7 +139,7 @@ namespace FogOfWarVision
 				const FFieldTrace* Match = nullptr;
 				for (const FFieldTrace& Candidate : FieldTraces->Traces)
 				{
-					if (Candidate.FieldIndex == FieldIndex)
+					if (PublishesVision(Candidate, FieldIndex, InEntityManager, InEntity))
 					{
 						Match = &Candidate;
 						break;
@@ -173,7 +180,7 @@ namespace FogOfWarVision
 				const FFieldTrace* Match = nullptr;
 				for (const FFieldTrace& Candidate : FieldTraces->Traces)
 				{
-					if (Candidate.FieldIndex == FieldIndex)
+					if (PublishesVision(Candidate, FieldIndex, InEntityManager, InEntity))
 					{
 						Match = &Candidate;
 						break;

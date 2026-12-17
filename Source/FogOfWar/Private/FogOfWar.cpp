@@ -10,6 +10,7 @@
 #include "FogOfWarVisionRadius.h"
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/FieldTrace.h"
+#include "Fragments/Communication.h"
 #endif
 #include "Camera/CameraTypes.h"
 #include "Camera/PlayerCameraManager.h"
@@ -341,7 +342,10 @@ namespace
 		const FFieldTrace* MatchedFieldTrace = nullptr;
 		for (const FFieldTrace& Candidate : FieldTraces->Traces)
 		{
-			if (Candidate.FieldIndex == InFieldIndex)
+			// 接收友军探测结果的扇区只限定索敌范围，不能自行揭雾。
+			const FCommunication* Radio = Candidate.bUseCommunicationBand
+				? InEntityManager.GetFragmentDataPtr<FCommunication>(InAgentData.EntityHandle) : nullptr;
+			if (!Candidate.bRequireSharedDetection && Candidate.ResolveFieldIndex(Radio ? Radio->FieldIndex : 1) == InFieldIndex)
 			{
 				MatchedFieldTrace = &Candidate;
 				break;
