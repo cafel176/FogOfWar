@@ -1,6 +1,7 @@
 // Copyright Winyunq, 2025. All Rights Reserved.
 
 #include "MassLocationChangedObserver.h"
+#include "Weather/MassBattleWeatherSubsystem.h"
 #include "FogOfWarMassBinding.h"
 #include "MassCommonFragments.h"
 #include "MassFogOfWarFragments.h"
@@ -49,7 +50,8 @@ void UMassLocationChangedObserver::Execute(FMassEntityManager& EntityManager, FM
 	const bool bUseMovementThreshold = MovementThresholdSq > 0.0f;
 	const float VisionTileSize = MinimapSubsystem->VisionTileSize;
 
-	EntityQuery.ForEachEntityChunk(Context, [bForceVisionUpdate, bUseMovementThreshold, MovementThresholdSq, VisionTileSize](FMassExecutionContext& Context)
+	const auto* Weather = UMassBattleWeatherSubsystem::Get(Context.GetWorld());
+	EntityQuery.ForEachEntityChunk(Context, [Weather, bForceVisionUpdate, bUseMovementThreshold, MovementThresholdSq, VisionTileSize](FMassExecutionContext& Context)
 	{
 		const TConstArrayView<FOW_LOCATION_FRAGMENT> LocationList = Context.GetFragmentView<FOW_LOCATION_FRAGMENT>();
 		const TConstArrayView<FMassVisionFragment> VisionList = Context.GetFragmentView<FMassVisionFragment>();
@@ -68,7 +70,11 @@ void UMassLocationChangedObserver::Execute(FMassEntityManager& EntityManager, FM
 
 			if (!bNeedsVisionUpdate)
 			{
-				const float SightRadius = VisionList[EntityIndex].SightRadius;
+				float SightRadius = VisionList[EntityIndex].SightRadius;
+				if (const auto* Effect = Weather ? Weather->FindEffect(Entities[EntityIndex]) : nullptr)
+				{
+					SightRadius *= Effect->Sight;
+				}
 				const FVector CurrentLocation = FOW_GET_LOCATION(LocationList[EntityIndex]);
 				const float GridSpaceRadius = SightRadius / VisionTileSize;
 				const FVector2f OriginGridLocation = UMinimapDataSubsystem::ConvertWorldSpaceLocationToVisionGridSpace_Static(FVector2D(CurrentLocation));
@@ -83,6 +89,7 @@ void UMassLocationChangedObserver::Execute(FMassEntityManager& EntityManager, FM
 				{
 					const int32 CurrentOriginIndex = UMinimapDataSubsystem::GetVisionGridGlobalIndex_Static(OriginGlobalIJ);
 					bNeedsVisionUpdate =
+						!FMath::IsNearlyEqual(GridSpaceRadius, PreviousVision.PreviousVisionData.GridSpaceRadius) ||
 						CurrentOriginIndex != PreviousVision.PreviousVisionData.CachedOriginGlobalIndex ||
 						CurrentMinIJ != PreviousVision.PreviousVisionData.LocalAreaCachedMinIJ ||
 						(bUseMovementThreshold && FVector::DistSquared(CurrentLocation, PreviousVision.PreviousVisionData.CachedOriginWorldLocation) > MovementThresholdSq);

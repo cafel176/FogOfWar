@@ -1,6 +1,7 @@
 // Copyright Winyunq, 2025. All Rights Reserved.
 
 #include "MassFogOfWarProcessors.h"
+#include "Weather/MassBattleWeatherSubsystem.h"
 #include "FogOfWarMassBinding.h"
 #include "FogOfWarVisionRadius.h"
 #include "MassFogOfWarFragments.h"
@@ -18,6 +19,7 @@
 //----------------------------------------------------------------------//
 void FFogOfWarMassHelpers::ProcessEntityChunk(FMassExecutionContext& Context, UMinimapDataSubsystem& MinimapSubsystem)
 {
+	const auto* Weather = UMassBattleWeatherSubsystem::Get(Context.GetWorld());
 	const float VisionTileSize = MinimapSubsystem.VisionTileSize;
 	
 	const TConstArrayView<FOW_LOCATION_FRAGMENT> LocationList = Context.GetFragmentView<FOW_LOCATION_FRAGMENT>();
@@ -27,7 +29,11 @@ void FFogOfWarMassHelpers::ProcessEntityChunk(FMassExecutionContext& Context, UM
 	for (int32 EntityIndex = 0; EntityIndex < Context.GetNumEntities(); ++EntityIndex)
 	{
 		const FVector Location = FOW_GET_LOCATION(LocationList[EntityIndex]);
-		const float SightRadius = VisionList[EntityIndex].SightRadius;
+		float SightRadius = VisionList[EntityIndex].SightRadius;
+		if (const auto* Effect = Weather ? Weather->FindEffect(Context.GetEntity(EntityIndex)) : nullptr)
+		{
+			SightRadius *= Effect->Sight;
+		}
 		FMassPreviousVisionFragment& PreviousVisionFragment = PreviousVisionList[EntityIndex];
 
 		// Reset previous vision contribution

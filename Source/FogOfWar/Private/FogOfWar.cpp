@@ -7,6 +7,7 @@
 #include "FogOfWarMassBinding.h"
 #include "FogOfWarCurrentFieldProvider.h"
 #include "FogOfWarFieldColorProvider.h"
+#include "Weather/MassBattleWeatherSubsystem.h"
 #include "FogOfWarVisionRadius.h"
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/FieldTrace.h"
@@ -287,10 +288,18 @@ namespace
 
 		// ③ 生效半径 = 单体视距 + 场景揭雾余量（与交给 GPU 的口径一致，避免探索层比画面小一圈）。
 		//    原始视距单独回传：可见性判定要用它（见参数说明），此处不做任何加工，两个口径同源同一碎片。
-		OutRadiusCm = VisionFragment->SightRadius + InRadiusPaddingCm;
+		float SightRadius = VisionFragment->SightRadius;
+		if (const auto* Weather = UMassBattleWeatherSubsystem::Get(InEntityManager.GetWorld()))
+		{
+			if (const auto* Effect = Weather->FindEffect(InAgentData.EntityHandle))
+			{
+				SightRadius *= Effect->Sight;
+			}
+		}
+		OutRadiusCm = SightRadius + InRadiusPaddingCm;
 		if (OutSightRadiusCm)
 		{
-			*OutSightRadiusCm = VisionFragment->SightRadius;
+			*OutSightRadiusCm = SightRadius;
 		}
 
 		// ④ 揭雾形状（扇形 / 全向）—— 与半径同源同一碎片，解析逻辑见 TryGetVisionSector。
@@ -399,8 +408,15 @@ namespace
 
 		const UMinimapDataSubsystem* MinimapSubsystem = UMinimapDataSubsystem::Get();
 		const float FallbackRadius = MinimapSubsystem ? MinimapSubsystem->DefaultMassBattleSightRadius : 1024.0f;
-		const float SightRadius = FogOfWarVision::ResolveFieldSightRadiusCm(
+		float SightRadius = FogOfWarVision::ResolveFieldSightRadiusCm(
 			InEntityManager, InAgentData.EntityHandle, InFieldIndex, FallbackRadius);
+		if (const auto* Weather = UMassBattleWeatherSubsystem::Get(InEntityManager.GetWorld()))
+		{
+			if (const auto* Effect = Weather->FindEffect(InAgentData.EntityHandle))
+			{
+				SightRadius *= Effect->FieldScale(MatchedFieldTrace->bTraceFriendly);
+			}
+		}
 		if (SightRadius <= 0.0f)
 		{
 			return false;
