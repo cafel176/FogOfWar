@@ -377,7 +377,7 @@ public:
 	TArray<FVector4f> SceneGpuVisionSources;
 
 	/// @brief 同一批视野源的 CPU 版本：圆 (CenterX, CenterY, 真实视距 cm, MaxLastCommandAge)
-	///        与扇形 (ForwardX, ForwardY, cos 半角, 未用)。
+	///        与扇形 (ForwardX, ForwardY, cos 半角, EMassBattleFogSensor)。
 	/// @details 与 SceneGpuVisionSources 同源同序，但用**未加余量**的视距、且收集于视图剔除之前；
 	///          每帧随快照一起发布给 MassBattle 的视野源查询集（见 FMassBattleVisionSourceSet）。
 	///          圆的 w 分量是场域视野源的 FFieldTrace::MaxLastCommandAge（物理链恒为 0），

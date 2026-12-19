@@ -325,7 +325,8 @@ namespace
 		float* OutSightRadiusCm = nullptr,
 		FVector2D* OutForwardDir = nullptr,
 		float* OutHalfAngleCos = nullptr,
-		float* OutMaxLastCommandAge = nullptr)
+		float* OutMaxLastCommandAge = nullptr,
+		EMassBattleFogSensor* OutSensor = nullptr)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
 		// InFieldIndex 是场域编号（= CurrentField），按 FFieldTrace::FieldIndex 匹配。
@@ -354,6 +355,19 @@ namespace
 		if (!MatchedFieldTrace)
 		{
 			return false;
+		}
+		if (OutSensor)
+		{
+			// Keep coverage on the map, but never turn links or disabled scans into enemy sensors.
+			*OutSensor = EMassBattleFogSensor::Band;
+			if (MatchedFieldTrace->bTraceFriendly || !MatchedFieldTrace->bEnable)
+			{
+				*OutSensor = EMassBattleFogSensor::LinkCoverage;
+			}
+			else if (MatchedFieldTrace->bShareDetections || MatchedFieldTrace->MaxLastCommandAge > 0.f)
+			{
+				*OutSensor = EMassBattleFogSensor::Detector;
+			}
 		}
 		if (OutMaxLastCommandAge)
 		{
@@ -415,7 +429,7 @@ namespace
 		return true;
 #else
 		(void)InEntityManager; (void)InAgentData; (void)InFieldIndex; (void)InTeamIndex; (void)InRadiusPaddingCm;
-		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos; (void)OutMaxLastCommandAge;
+		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos; (void)OutMaxLastCommandAge; (void)OutSensor;
 		return false;
 #endif
 	}
@@ -435,7 +449,8 @@ namespace
 		float* OutSightRadiusCm = nullptr,
 		FVector2D* OutForwardDir = nullptr,
 		float* OutHalfAngleCos = nullptr,
-		float* OutMaxLastCommandAge = nullptr)
+		float* OutMaxLastCommandAge = nullptr,
+		EMassBattleFogSensor* OutSensor = nullptr)
 	{
 		if (InCurrentField <= 0)
 		{
@@ -445,7 +460,7 @@ namespace
 		}
 		return TryGetFieldVisionSourceRadius(
 			InEntityManager, InAgentData, InCurrentField, InTeamIndex, InRadiusPaddingCm,
-			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge);
+			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge, OutSensor);
 	}
 }
 
@@ -794,6 +809,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			FVector2D SectorForward(1.0, 0.0);
 			float SectorHalfAngleCos = 2.0f;
 			float SourceMaxLastCommandAge = 0.0f;
+			EMassBattleFogSensor Sensor = EMassBattleFogSensor::Physical;
 			if (!TryGetActiveVisionSource(
 				EntityManager,
 				AgentData,
@@ -805,7 +821,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 				&SightRadiusCm,
 				&SectorForward,
 				&SectorHalfAngleCos,
-				&SourceMaxLastCommandAge))
+				&SourceMaxLastCommandAge, &Sensor))
 			{
 				continue;
 			}
@@ -819,17 +835,16 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			// ② 排在**视图剔除之前**：被剔除的源不可能影响任何输出像素（对 GPU 场而言），但对"某点在不在
 			//    视野内"这个问题它们依然有效，保留只会多判一点可见 —— 方向安全（宁可多画，不要凭空少画）；
 			// ③ 扇形参数直接复用同一次解析的结果：GPU 场与 CPU 判定用的是同一个形状，不会各判一套；
-			// ④ 圆的 w 分量携带该源所属场域的 MaxLastCommandAge（物理链恒为 0），供 CPU 可见性查询
-			//    按目标 FCommunication::LastCommandTime 过滤（场域索敌同一条规则）。
-			// 两条数组同长同序；全向源写 (0,0,2) 哨兵，与 GPU 缓冲里的约定逐字一致。
+			// CPU only. Keep the sensor identity per shape so overlapping RF and radar sectors differ.
+			const float SensorId = static_cast<float>(Sensor);
 			CpuVisionSourceCircles.Add(FVector4f(
 				static_cast<float>(WorldLocation.X), static_cast<float>(WorldLocation.Y),
 				SightRadiusCm, SourceMaxLastCommandAge));
 			CpuVisionSourceDirs.Add((SectorHalfAngleCos < 1.0f)
 				? FVector4f(
 					static_cast<float>(SectorForward.X), static_cast<float>(SectorForward.Y),
-					SectorHalfAngleCos, 0.0f)
-				: FVector4f(0.0f, 0.0f, 2.0f, 0.0f));
+					SectorHalfAngleCos, SensorId)
+				: FVector4f(0.0f, 0.0f, 2.0f, SensorId));
 
 			// 视图剔除。必须排在"上限截断"之前：若先截断，完全落在屏幕外的源会先占满
 			// MaxSceneGpuVisionSources 的名额，把屏幕内的源挤出去，画面直接丢视野。
