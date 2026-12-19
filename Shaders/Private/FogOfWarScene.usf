@@ -229,6 +229,8 @@ float SceneFogExploredRegionBrightness;
 
 // 当前场域对应的雾色（RGB，来自 FFieldInfo::PreviewColor），用于替代原来的灰度雾。
 float4 SceneFogFieldColor;
+int BandIndex;
+float2 BandPhaseAndDetail;
 
 // 雾层自身的不透明度：0 = 完全透明（画面就是原始场景色，看不出有雾），1 = 完全不透明（完全按亮度压暗）。
 // 它与上面两个亮度是正交的两件事：亮度决定"被遮住的地方压多暗"，本参数决定"这层遮蔽本身有多浓"。
@@ -295,7 +297,8 @@ float2 PixelWorldXYFromDepth(float2 NDC, float2 InViewportUV)
 
 	if (DeviceZ <= 0.0f)
 	{
-		return ClipToFogPlaneXY(NDC);
+		// Do not project the band pattern onto the sky above the horizon.
+		return BandIndex > 0 ? float2(-1e9, -1e9) : ClipToFogPlaneXY(NDC);
 	}
 
 	const float4 World4 = mul(float4(NDC, DeviceZ, 1.0), InvViewProjection);
@@ -330,6 +333,67 @@ FCompositeVSToPS CompositeVS(uint VertexID : SV_VertexID)
 	return Output;
 }
 
+// Use the union mask, never a per-emitter loop. The R channel says nothing about
+// link quality, signal strength or jamming. Keep the pattern anchored in world XY.
+float3 CompositeBand(float3 Scene, float2 UV, float Coverage)
+{
+	const float2 DX = ddx(UV);
+	const float2 DY = ddy(UV);
+	const float2 WorldDX = DX * FieldWorldExtent;
+	const float2 WorldDY = DY * FieldWorldExtent;
+	const float Footprint = max(length(WorldDX), length(WorldDY));
+	// Depth discontinuities can put the adjacent pixel on a different building.
+	// Limit the footprint there instead of pulling remote coverage into the rim.
+	const float StepScale = min(1.15, 1000.0 / max(Footprint, 1.0));
+	const float2 X = DX * StepScale;
+	const float2 Y = DY * StepScale;
+	const float L = VisionFieldTexture.SampleLevel(VisionFieldSampler, UV - X, 0).r;
+	const float R = VisionFieldTexture.SampleLevel(VisionFieldSampler, UV + X, 0).r;
+	const float U = VisionFieldTexture.SampleLevel(VisionFieldSampler, UV - Y, 0).r;
+	const float D = VisionFieldTexture.SampleLevel(VisionFieldSampler, UV + Y, 0).r;
+	const float Lo = min(min(L, R), min(U, D));
+	const float Hi = max(max(L, R), max(U, D));
+	// The half-coverage crossing stays thin even when a texel spans many pixels.
+	const float Range = max(Hi, Coverage) - min(Lo, Coverage);
+	const float Feather = clamp(Range * 0.35, 0.005, 0.28);
+	const float Rim = smoothstep(0.5 - Feather, 0.5 + Feather, max(Hi, Coverage))
+		* (1.0 - smoothstep(0.5 - Feather, 0.5 + Feather, min(Lo, Coverage)));
+	const float Inside = smoothstep(0.25, 0.75, Coverage);
+	const float3 Tint = saturate(SceneFogFieldColor.rgb);
+	const float3 Light = lerp(Tint, 1.0.xxx, 0.26);
+	const float Gray = dot(Scene, float3(0.2126, 0.7152, 0.0722));
+	float3 Base = lerp(Scene, Gray.xxx, 0.32) * 0.81;
+	float Pattern = 0.0;
+	float Pulse = 0.0;
+	const float BandPhase = BandPhaseAndDetail.x;
+	[branch] if (BandPhaseAndDetail.y > 0.0)
+	{
+		// 12 m spacing. Fade out between 14 and 6 pixels per period.
+		const float2 P = UV * FieldWorldExtent / 1200.0;
+		const float Pixel = max(Footprint / 1200.0, 0.001);
+		const float Detail = BandPhaseAndDetail.y * (1.0 - smoothstep(0.07, 0.17, Pixel));
+		float Dist;
+		if (BandIndex == 3)
+		{
+			Dist = length(frac(P + float2(0.0, BandPhase)) - 0.5) - 0.085;
+		}
+		else
+		{
+			const float Line = BandIndex == 2 ? dot(P, float2(0.7071, 0.7071)) : P.y;
+			Dist = abs(frac(Line + BandPhase) - 0.5) - 0.042;
+		}
+		Pattern = (1.0 - smoothstep(-Pixel * 0.55, Pixel * 0.55, Dist)) * Detail;
+		Pulse = Detail * (1.0 - abs(2.0 * BandPhase - 1.0));
+	}
+	Base = lerp(Base, lerp(Scene, Tint, 0.10), Inside);
+	Base = lerp(Base, Light, Inside * (0.16 * Pattern + 0.11 * Range));
+	// Dark keyline on bright pavement, reduced contrast for tiny distant islands.
+	const float Visibility = 1.0 - 0.42 * smoothstep(130.0, 480.0, Footprint);
+	Base *= 1.0 - 0.32 * Range * Visibility;
+	Base = lerp(Base, Light, Rim * Visibility * (0.83 + 0.10 * Pulse));
+	return lerp(Scene, Base, saturate(2.0 * SceneFogOpacity));
+}
+
 float4 CompositePS(FCompositeVSToPS Input) : SV_Target0
 {
 	// 采样场景色用双线性：场景色纹理可能比视口大（分屏时视图只占一块），UV 已经做过换算。
@@ -351,6 +415,13 @@ float4 CompositePS(FCompositeVSToPS Input) : SV_Target0
 		const float2 Field = VisionFieldTexture.SampleLevel(VisionFieldSampler, FieldUV, 0).rg;
 		Coverage = saturate(Field.r);
 		Explored = saturate(Field.g);
+	}
+
+	[branch] if (BandIndex > 0)
+	{
+		const float3 Band = CompositeBand(SceneColor.rgb, FieldUV, Coverage);
+		const bool InMap = all(FieldUV >= 0.0) && all(FieldUV <= 1.0);
+		return float4(InMap ? Band : SceneColor.rgb, SceneColor.a);
 	}
 
 	// 三态合成：从未探索 → NotVisibleRegionBrightness；探索过但当前不可见 → ExploredRegionBrightness；

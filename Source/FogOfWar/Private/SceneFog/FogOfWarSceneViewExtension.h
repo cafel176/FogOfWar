@@ -31,6 +31,10 @@ struct FFogOfWarSceneFogSettings
 	/// @brief 当前场域对应的雾色（FFieldInfo::PreviewColor）；用于替代原来的灰度雾。
 	FLinearColor FieldColor = FLinearColor::White;
 
+	// 0 走原雾效。正编号使用频段覆盖，纹理权重随可见源密度逐渐降至零。
+	int32 BandIndex = 0;
+	FVector2f BandPhaseAndDetail = FVector2f::ZeroVector;
+
 	/// @brief 雾层自身的不透明度：0 = 完全透明（看不见雾），1 = 完全不透明（按上面的亮度压暗）。
 	/// @details 与两个 Brightness 正交：那两个决定“被遮住的地方压多暗”，本参数决定“这层遮蔽有多浓”。
 	float Opacity = 0.5f;

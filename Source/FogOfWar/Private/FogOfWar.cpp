@@ -26,6 +26,7 @@
 #include "Subsystems/MinimapDataSubsystem.h"
 #include "FogOfWarViewingTeamProvider.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
@@ -51,6 +52,10 @@ namespace
 	 * 而不是无限增大分辨率 —— 场变粗只是雾边变块状，而场爆表是直接分配失败。
 	 */
 	constexpr int32 VisionFieldMaxTexelsPerAxis = 2048;
+
+	TAutoConsoleVariable<int32> CVarBandOverlay(
+		TEXT("r.FogOfWar.BandOverlay"), 2,
+		TEXT("Positive fields: 0 legacy fog, 1 static contours, 2 adaptive band patterns."));
 
 	/**
 	 * 由世界矩形与期望纹素边长算出视野场几何（本文件唯一实现）。
@@ -770,6 +775,9 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	const bool bUseViewCulling = bCullVisionSourcesOutOfView && BuildVisionSourceCullPlanes(ViewCullPlanes);
 	int32 CulledSources = 0;
 	int32 ContainedSources = 0;
+	// 频段边界对应实际视距，物理视野和传统雾效仍沿用投影余量。
+	const float RenderPadding = CurrentField > 0 && CVarBandOverlay.GetValueOnGameThread() > 0
+		? 0.f : SceneGpuVisionSourceRadiusPadding;
 
 	// 单格内的候选视野源：逐格复用同一块内存，避免每格一次分配。它只服务于"圆盘包含剔除"，
 	// 通过剔除的候选才收进本帧清单。CellDirs 与 CellSources **同索引、同增删**：扇形参数必须
@@ -778,7 +786,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	TArray<FVector4f> CellDirs;
 
 	const double CollectStartTime = FPlatformTime::Seconds();
-	auto UploadCellVisionSources = [this, SafeMaxSources, ViewingTeamIndex, CurrentField, &EntityManager, &VisitedCells, &VisitedAgents, &ViewCullPlanes, bUseViewCulling, &CulledSources, &ContainedSources, &CellSources, &CellDirs](const FHashGridAgentCell& Cell)
+	auto UploadCellVisionSources = [this, SafeMaxSources, ViewingTeamIndex, CurrentField, RenderPadding, &EntityManager, &VisitedCells, &VisitedAgents, &ViewCullPlanes, bUseViewCulling, &CulledSources, &ContainedSources, &CellSources, &CellDirs](const FHashGridAgentCell& Cell)
 	{
 		if (SceneGpuVisionSources.Num() >= SafeMaxSources)
 		{
@@ -815,7 +823,7 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 				AgentData,
 				CurrentField,
 				ViewingTeamIndex,
-				SceneGpuVisionSourceRadiusPadding,
+				RenderPadding,
 				UploadRadius,
 				/*OutTeamIndex=*/nullptr,
 				&SightRadiusCm,
@@ -874,18 +882,17 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 			// 搜索范围就是同一个 HashGrid 格（250cm 量级），覆盖"单位挤在一起 / 单位贴着自己的建筑"
 			// 这类最常见的重叠；跨格的大圆包小圆不会被这次剔除发现 —— 这不影响正确性（被删掉的源一定
 			// 是冗余的），只影响收益上限。
-			// ⚠ 圆盘包含剔除对扇形源是**保守**的（圆 ⊇ 扇形，被删的源其扇形一定也被保留下来的圆盖住），
-			//    但扇形的"方向"信息不能丢：所以 CellDirs 必须与 CellSources 同索引增删。
+			// 频段扇形的外接圆不等于其覆盖面，只有全向源才能据此剔除别的源。物理域保留原行为。
 			bool bContained = false;
 			for (int32 KeptIndex = CellSources.Num() - 1; KeptIndex >= 0; --KeptIndex)
 			{
 				const FVector4f& Kept = CellSources[KeptIndex];
-				if (IsDiscContainedIn(Candidate, Kept))
+				if ((CurrentField == 0 || CellDirs[KeptIndex].Z >= 1.f) && IsDiscContainedIn(Candidate, Kept))
 				{
 					bContained = true;
 					break;
 				}
-				if (IsDiscContainedIn(Kept, Candidate))
+				if ((CurrentField == 0 || CandidateDir.Z >= 1.f) && IsDiscContainedIn(Kept, Candidate))
 				{
 					CellSources.RemoveAtSwap(KeptIndex);
 					CellDirs.RemoveAtSwap(KeptIndex);
@@ -1078,6 +1085,18 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 	Settings.ExploredRegionBrightness = FMath::Clamp(ExploredRegionBrightness, 0.0f, 1.0f);
 	Settings.Opacity = FMath::Clamp(SceneFogOpacity, 0.0f, 1.0f);
 	Settings.FieldColor = CurrentFieldColor;
+	const int32 BandMode = CVarBandOverlay.GetValueOnGameThread();
+	if (CurrentField > 0 && BandMode > 0)
+	{
+		Settings.BandIndex = CurrentField;
+		Settings.EdgeWidthCm = 0.f;
+		// 只计剔除后的源。密集视图直接退到静态轮廓，不随重叠数累加亮度。
+		if (BandMode >= 2 && GetWorld())
+		{
+			const float Detail = 1.f - FMath::SmoothStep(64.f, 128.f, float(SceneGpuVisionSources.Num()));
+			Settings.BandPhaseAndDetail = FVector2f(float(FMath::Frac(GetWorld()->GetTimeSeconds() / 8.0)), Detail);
+		}
+	}
 	Settings.PlaneZ = SceneFogWorldPlaneZ;
 
 	// 视野场几何算**一次**、用两处：① 决定持久 RT 要不要重建（打包趟的输出尺寸就来自它）；

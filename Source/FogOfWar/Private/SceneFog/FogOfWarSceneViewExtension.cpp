@@ -230,6 +230,8 @@ public:
 
 		/** 当前场域对应的雾色（RGB；A 未使用）。 */
 		SHADER_PARAMETER(FVector4f, SceneFogFieldColor)
+		SHADER_PARAMETER(int32, BandIndex)
+		SHADER_PARAMETER(FVector2f, BandPhaseAndDetail)
 
 		/** 雾层自身的不透明度：0 = 完全透出场景色，1 = 完全不透明（按上面的亮度压暗）。 */
 		SHADER_PARAMETER(float, SceneFogOpacity)
@@ -603,6 +605,8 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 	FFogOfWarSceneCompositePS::FParameters CompositePSParameters;
 	CompositePSParameters.InvViewProjection = ClipToWorld;
 	CompositePSParameters.FogPlaneZ = RenderThreadSettings.PlaneZ;
+	CompositePSParameters.BandIndex = RenderThreadSettings.BandIndex;
+	CompositePSParameters.BandPhaseAndDetail = RenderThreadSettings.BandPhaseAndDetail;
 	CompositePSParameters.FieldWorldMin = FieldWorldMin;
 	CompositePSParameters.FieldWorldExtent = FieldWorldExtent;
 	CompositePSParameters.SceneColorTexture = SceneColor.Texture;
