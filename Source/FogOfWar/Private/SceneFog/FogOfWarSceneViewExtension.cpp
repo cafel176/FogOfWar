@@ -202,6 +202,7 @@ public:
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		/** 裁剪空间 → 世界（FViewMatrices::GetClipToWorld()）。 */
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER(FMatrix44f, InvViewProjection)
 
 		/** 视野场所在的世界 Z 平面（cm）。 */
@@ -222,7 +223,7 @@ public:
 		 * 场景纹理 uniform buffer（引擎约定名 SceneTexturesStruct，usf 侧同名访问）。
 		 * 合成趟从它的 SceneDepthTexture 读 device z，把像素反投影回它真实所在的世界位置，
 		 * 而不是投到固定 Z 平面 —— 否则斜视 / 地形起伏时雾会相对场景滑移。
-		 * 非 deferred / 未提供时该成员为空，着色器保持 DeviceZ = 0 并退回平面投影。
+		 * 移动端保留平面投影，桌面端无几何深度的像素保留场景色。
 		 */
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
 		SHADER_PARAMETER(float, SceneFogNotVisibleRegionBrightness)
@@ -603,6 +604,7 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 		static_cast<float>(SceneColor.ViewRect.Min.Y) / static_cast<float>(SceneColorExtent.Y));
 
 	FFogOfWarSceneCompositePS::FParameters CompositePSParameters;
+	CompositePSParameters.View = View.ViewUniformBuffer;
 	CompositePSParameters.InvViewProjection = ClipToWorld;
 	CompositePSParameters.FogPlaneZ = RenderThreadSettings.PlaneZ;
 	CompositePSParameters.BandIndex = RenderThreadSettings.BandIndex;
