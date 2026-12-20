@@ -31,10 +31,9 @@
 
 #include "/Engine/Public/Platform.ush"
 
-// SceneTexturesStruct：引擎约定名的场景纹理 uniform buffer（deferred 路径下才有），
-// 合成趟从中读场景深度做像素反投影。C++ 侧以
-// SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct) 声明。
-#include "/Engine/Private/SceneTexturesCommon.ush"
+#include "/Engine/Private/Common.ush"
+Texture2D FogSceneDepth;
+uint4 FogDepthRect;
 
 // 一个线程组负责一条视野源；组内线程按 8×8 的步长扫过该源的 AABB。
 #define VISION_FIELD_GROUP_SIZE 8
@@ -281,9 +280,14 @@ bool PixelWorldXYFromDepth(float2 NDC, float2 InViewportUV, out float2 WorldXY)
 	WorldXY = ClipToFogPlaneXY(NDC);
 	return true;
 #else
-	const uint4 Rect = View.ViewRectMinAndSize;
+	const uint4 Rect = FogDepthRect;
+	if (Rect.z == 0u)
+	{
+		WorldXY = ClipToFogPlaneXY(NDC);
+		return true;
+	}
 	const uint2 DepthPixel = Rect.xy + min(uint2(InViewportUV * Rect.zw), Rect.zw - 1u);
-	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(DepthPixel, 0)).r;
+	const float DeviceZ = FogSceneDepth.Load(int3(DepthPixel, 0)).r;
 	const float4 World4 = mul(float4(NDC, DeviceZ, 1.0), InvViewProjection);
 	if (DeviceZ <= 0.0 || abs(World4.w) < 1e-6)
 	{

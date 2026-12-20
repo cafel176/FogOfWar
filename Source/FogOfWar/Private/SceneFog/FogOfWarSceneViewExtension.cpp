@@ -158,8 +158,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FFogOfWarSceneCompositePassParameters, )
 	/** 覆盖率 + 已探索打包成的 R8G8。 */
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, VisionFieldTexture)
 
-	/** 场景纹理 uniform buffer（含场景深度）：像素反投影用；RDG 依赖由这份 pass 结构登记。 */
-	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FogSceneDepth)
 END_SHADER_PARAMETER_STRUCT()
 
 /**
@@ -202,7 +201,7 @@ public:
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		/** 裁剪空间 → 世界（FViewMatrices::GetClipToWorld()）。 */
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER(FUintVector4, FogDepthRect)
 		SHADER_PARAMETER(FMatrix44f, InvViewProjection)
 
 		/** 视野场所在的世界 Z 平面（cm）。 */
@@ -219,13 +218,7 @@ public:
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, VisionFieldTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, VisionFieldSampler)
 
-		/**
-		 * 场景纹理 uniform buffer（引擎约定名 SceneTexturesStruct，usf 侧同名访问）。
-		 * 合成趟从它的 SceneDepthTexture 读 device z，把像素反投影回它真实所在的世界位置，
-		 * 而不是投到固定 Z 平面 —— 否则斜视 / 地形起伏时雾会相对场景滑移。
-		 * 移动端保留平面投影，桌面端无几何深度的像素保留场景色。
-		 */
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FogSceneDepth)
 		SHADER_PARAMETER(float, SceneFogNotVisibleRegionBrightness)
 		SHADER_PARAMETER(float, SceneFogExploredRegionBrightness)
 
@@ -588,8 +581,16 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 	auto* CompositePassParameters = GraphBuilder.AllocParameters<FFogOfWarSceneCompositePassParameters>();
 	CompositePassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
 	CompositePassParameters->SceneColorTexture = SceneColor.Texture;
-	// 场景纹理 uniform buffer（含深度）：直接沿用引擎在后处理链上准备好的那一份。
-	CompositePassParameters->SceneTexturesStruct = Inputs.SceneTextures.SceneTextures;
+	// 只绑定实际读取的深度纹理。接管切换视角时，合成 pass 不依赖上一条命令列表的静态 uniform buffer。
+	FRDGTextureRef Depth = Inputs.SceneTextures.SceneTextures
+		? Inputs.SceneTextures.SceneTextures->GetParameters()->SceneDepthTexture : nullptr;
+	// UE 5.8 的后处理链用同一个 PrimaryViewRect 构造深度与速度输入。
+	// 即使没有速度纹理，切片也保留该矩形。Tonemap 后的 SceneColor 则可能已被 TSR 放大。
+	const FIntRect DepthRect = Inputs.GetInput(EPostProcessMaterialInput::Velocity).ViewRect;
+	const bool bHasDepth = Depth && DepthRect.Width() > 0 && DepthRect.Height() > 0
+		&& DepthRect.Min.X >= 0 && DepthRect.Min.Y >= 0
+		&& DepthRect.Max.X <= Depth->Desc.Extent.X && DepthRect.Max.Y <= Depth->Desc.Extent.Y;
+	CompositePassParameters->FogSceneDepth = bHasDepth ? Depth : SceneColor.Texture;
 	CompositePassParameters->VisionFieldTexture = VisionFieldTexture;
 
 	// 反投影矩阵只在像素阶段用（顶点阶段交给光栅器插值的必须是屏幕空间线性量），因此它属于
@@ -604,7 +605,9 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 		static_cast<float>(SceneColor.ViewRect.Min.Y) / static_cast<float>(SceneColorExtent.Y));
 
 	FFogOfWarSceneCompositePS::FParameters CompositePSParameters;
-	CompositePSParameters.View = View.ViewUniformBuffer;
+	CompositePSParameters.FogDepthRect = bHasDepth
+		? FUintVector4(DepthRect.Min.X, DepthRect.Min.Y, DepthRect.Width(), DepthRect.Height())
+		: FUintVector4(0, 0, 0, 0);
 	CompositePSParameters.InvViewProjection = ClipToWorld;
 	CompositePSParameters.FogPlaneZ = RenderThreadSettings.PlaneZ;
 	CompositePSParameters.BandIndex = RenderThreadSettings.BandIndex;
@@ -612,7 +615,7 @@ FScreenPassTexture FFogOfWarSceneViewExtension::PostProcess_RenderThread(
 	CompositePSParameters.FieldWorldMin = FieldWorldMin;
 	CompositePSParameters.FieldWorldExtent = FieldWorldExtent;
 	CompositePSParameters.SceneColorTexture = SceneColor.Texture;
-	CompositePSParameters.SceneTexturesStruct = Inputs.SceneTextures.SceneTextures;
+	CompositePSParameters.FogSceneDepth = CompositePassParameters->FogSceneDepth;
 	CompositePSParameters.SceneColorSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	CompositePSParameters.VisionFieldTexture = VisionFieldTexture;
 	CompositePSParameters.VisionFieldSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
