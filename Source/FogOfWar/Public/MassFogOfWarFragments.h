@@ -176,6 +176,10 @@ struct FOGOFWAR_API FMassVisionFragment : public FMassFragment
 	///          因此"看得见哪里"与"索敌扫哪里"天然一致。
 	UPROPERTY(EditAnywhere, Category = "Fog of War", meta = (ClampMin = 0.0f, ClampMax = 360.0f, UIMin = 0.0f, UIMax = 360.0f))
 	float SightAngleDegrees = 360.0f;
+
+	// Only bootstrap-owned values follow deferred agent configuration. Explicit
+	// UMassVisionTrait values must never be overwritten by an unrelated sensor.
+	bool bFromAgentTrace = false;
 };
 
 /**

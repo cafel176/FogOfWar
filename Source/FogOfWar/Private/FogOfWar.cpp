@@ -256,7 +256,7 @@ namespace
 			*OutMaxLastCommandAge = 0.0f;
 		}
 
-		if (!InEntityManager.IsEntityValid(InAgentData.EntityHandle))
+		if (!InEntityManager.IsEntityActive(InAgentData.EntityHandle))
 		{
 			return false;
 		}
@@ -344,7 +344,7 @@ namespace
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
 		// InFieldIndex 是场域编号（= CurrentField），按 FFieldTrace::FieldIndex 匹配。
-		if (InFieldIndex <= 0 || !InEntityManager.IsEntityValid(InAgentData.EntityHandle))
+		if (InFieldIndex <= 0 || !InEntityManager.IsEntityActive(InAgentData.EntityHandle))
 		{
 			return false;
 		}

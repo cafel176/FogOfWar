@@ -31,14 +31,14 @@ namespace FogOfWarVision
 		{
 			switch (InTrace.Mode)
 			{
-			case ETraceMode::SectorTraceByTraits:
-				// 按特征扇形索敌：范围由"通用(Common)"索敌参数给出，
-				// 因此揭雾半径直接取 Common::TraceRadius。
+			case ETraceMode::ByQuery:
+				// 按特征扇形索敌：范围由"通用(TraceShape)"索敌参数给出，
+				// 因此揭雾半径直接取 TraceShape.TraceRadius。
 				// 注：行为状态(Sleep/Patrol/Chase/Reinforce)的专用参数只影响索敌判定，
 				//     不参与揭雾半径，避免视野圈随行为状态跳变。
-				return InTrace.SectorTrace.Common.TraceRadius;
+				return InTrace.TraceShape.TraceRadius;
 
-			case ETraceMode::TargetIsPlayer_0:
+			case ETraceMode::IsPlayer:
 				// 目标为玩家的模式不枚举扇形范围（直接对玩家实体做判定），
 				// 没有与迷雾对应的索敌半径。
 				return 0.0f;
@@ -57,12 +57,12 @@ namespace FogOfWarVision
 		{
 			switch (InTrace.Mode)
 			{
-			case ETraceMode::SectorTraceByTraits:
-				// 与半径取自同一个 Common 参数结构：揭雾扇形与索敌扇形共用一组配置，
-				// 不会出现"半径用 Common、角度用别处"的错配。
-				return InTrace.SectorTrace.Common.TraceAngle;
+			case ETraceMode::ByQuery:
+				// 与半径取自同一个 TraceShape 参数结构：揭雾扇形与索敌扇形共用一组配置，
+				// 不会出现"半径用 TraceShape、角度用别处"的错配。
+				return InTrace.TraceShape.TraceAngle;
 
-			case ETraceMode::TargetIsPlayer_0:
+			case ETraceMode::IsPlayer:
 				// 目标为玩家的模式不做扇形范围枚举，没有对应的张角。
 				return 0.0f;
 
@@ -79,7 +79,7 @@ namespace FogOfWarVision
 		float InFallbackCm)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (InEntityManager.IsEntityValid(InEntity))
+		if (InEntityManager.IsEntityActive(InEntity))
 		{
 			const FTrace* TraceFragment = InEntityManager.GetFragmentDataPtr<FTrace>(InEntity);
 			// 编辑想定时会禁用
@@ -103,7 +103,7 @@ namespace FogOfWarVision
 		float InFallbackDegrees)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (InEntityManager.IsEntityValid(InEntity))
+		if (InEntityManager.IsEntityActive(InEntity))
 		{
 			const FTrace* TraceFragment = InEntityManager.GetFragmentDataPtr<FTrace>(InEntity);
 			// 编辑想定时会禁用
@@ -130,7 +130,7 @@ namespace FogOfWarVision
 		float InFallbackCm)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (FieldIndex > 0 && InEntityManager.IsEntityValid(InEntity))
+		if (FieldIndex > 0 && InEntityManager.IsEntityActive(InEntity))
 		{
 			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
 			if (FieldTraces)
@@ -147,7 +147,7 @@ namespace FogOfWarVision
 				}
 				if (Match)
 				{
-					if (Match->Mode == ETraceMode::SectorTraceByTraits)
+					if (Match->Mode == ETraceMode::ByQuery)
 					{
 						const float Radius = Match->SectorTrace.Common.TraceRadius;
 						if (Radius > 0.0f)
@@ -171,7 +171,7 @@ namespace FogOfWarVision
 		float InFallbackDegrees)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (FieldIndex > 0 && InEntityManager.IsEntityValid(InEntity))
+		if (FieldIndex > 0 && InEntityManager.IsEntityActive(InEntity))
 		{
 			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
 			if (FieldTraces)
@@ -188,7 +188,7 @@ namespace FogOfWarVision
 				}
 				if (Match)
 				{
-					if (Match->Mode == ETraceMode::SectorTraceByTraits)
+					if (Match->Mode == ETraceMode::ByQuery)
 					{
 						const float Angle = Match->SectorTrace.Common.TraceAngle;
 						if (Angle > 0.0f)

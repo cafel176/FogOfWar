@@ -351,6 +351,7 @@ void UMassBattleFogOfWarBootstrapProcessor::Execute(FMassEntityManager& EntityMa
 			const FMassEntityHandle Entity = Entities[EntityIndex];
 
 			FMassVisionFragment VisionFragment;
+			VisionFragment.bFromAgentTrace = true;
 			// 揭雾半径来自实体自身的索敌配置：按 FTrace::Mode 取该模式通用(Common)参数的索敌半径
 			// （无索敌配置/该模式无对应半径时回退 DefaultSightRadius）。
 			VisionFragment.SightRadius = FogOfWarVision::ResolveSightRadiusCm(EntityManager, Entity, DefaultSightRadius);

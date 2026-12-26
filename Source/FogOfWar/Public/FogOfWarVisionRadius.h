@@ -18,13 +18,13 @@ namespace FogOfWarVision
 {
 	/**
 	 * @brief 解析实体的揭雾半径（单位：厘米）。
-	 * @details 按 FTrace::Mode 分派到该模式实际使用的索敌参数结构，取其"通用(Common)"参数
+	 * @details 按 FTrace::Mode 分派到该模式实际使用的索敌参数结构，取其"通用(TraceShape)"参数
 	 *          中的索敌半径：
 	 *
 	 *          | FTrace::Mode        | 半径来源                                  |
 	 *          |---------------------|-------------------------------------------|
-	 *          | SectorTraceByTraits | FTrace::SectorTrace::Common::TraceRadius  |
-	 *          | TargetIsPlayer_0    | 该模式不使用扇形索敌参数，无对应半径 → 回退 |
+	 *          | ByQuery             | FTrace::TraceShape::TraceRadius  |
+	 *          | IsPlayer            | 该模式不使用扇形索敌参数，无对应半径 → 回退 |
 	 *
 	 *          以下情况一律回退到 InFallbackCm：
 	 *          ① 实体没有 FTrace（例如非 MassBattle Agent、用 UMassVisionTrait 手工配置的单位）；
@@ -45,12 +45,12 @@ namespace FogOfWarVision
 	/**
 	 * @brief 解析实体的揭雾张角（单位：度，360 = 全向）。
 	 * @details 与 ResolveSightRadiusCm 同源、同映射表：按 FTrace::Mode 分派到该模式实际使用的
-	 *          索敌参数结构，取其"通用(Common)"参数中的索敌张角 TraceAngle：
+	 *          索敌参数结构，取其"通用(TraceShape)"参数中的索敌张角 TraceAngle：
 	 *
 	 *          | FTrace::Mode        | 张角来源                                  |
 	 *          |---------------------|-------------------------------------------|
-	 *          | SectorTraceByTraits | FTrace::SectorTrace::Common::TraceAngle   |
-	 *          | TargetIsPlayer_0    | 该模式不使用扇形索敌参数，无对应张角 → 回退 |
+	 *          | ByQuery             | FTrace::TraceShape::TraceAngle   |
+	 *          | IsPlayer            | 该模式不使用扇形索敌参数，无对应张角 → 回退 |
 	 *
 	 *          正因为半径与张角取自**同一组** Common 参数（同一个函数模板、同一个 switch），
 	 *          "揭雾扇形"与"索敌扇形"不会出现半径一个模式、角度另一个模式的错配。

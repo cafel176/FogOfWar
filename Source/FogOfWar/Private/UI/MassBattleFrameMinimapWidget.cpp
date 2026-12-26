@@ -10,7 +10,7 @@
 #include "Minimap/MapRegion.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
-#include "Renderers/MassBattleAgentRenderer.h"
+#include "Rendering/MassBattleAgentRenderer.h"
 #include "Subsystems/MassBattleSubsystem.h"
 #include "TimerManager.h"
 #include "UI/MassBattleFrameMinimapSlate.h"
