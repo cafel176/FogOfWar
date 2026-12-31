@@ -2,12 +2,10 @@
 
 #include "FogOfWarVisionRadius.h"
 
-#include "MassEntityManager.h"
+#include "FogOfWarFieldVision.h"
 
 #if FOW_HAS_MASSBATTLE_TRACE
 #include "Fragments/Trace.h"
-#include "Fragments/FieldTrace.h"
-#include "Fragments/Communication.h"
 #include "MassBattleEnums.h"
 #endif
 
@@ -16,12 +14,6 @@ namespace FogOfWarVision
 #if FOW_HAS_MASSBATTLE_TRACE
 	namespace
 	{
-		bool PublishesVision(const FFieldTrace& Trace, int32 Index, const FMassEntityManager& Manager, FMassEntityHandle Entity)
-		{
-			const FCommunication* Radio = Trace.bUseCommunicationBand ? Manager.GetFragmentDataPtr<FCommunication>(Entity) : nullptr;
-			return !Trace.bRequireSharedDetection && Trace.ResolveFieldIndex(Radio ? Radio->FieldIndex : 1) == Index;
-		}
-
 		/**
 		 * 索敌模式 → 该模式实际生效的揭雾半径（映射表）。
 		 * @param InTrace 实体的索敌配置。
@@ -130,33 +122,9 @@ namespace FogOfWarVision
 		float InFallbackCm)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (FieldIndex > 0 && InEntityManager.IsEntityActive(InEntity))
+		if (const auto* Field = FindField(InEntityManager, InEntity, FieldIndex))
 		{
-			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
-			if (FieldTraces)
-			{
-				// 按配置 FieldIndex 匹配，不按数组顺序。
-				const FFieldTrace* Match = nullptr;
-				for (const FFieldTrace& Candidate : FieldTraces->Traces)
-				{
-					if (PublishesVision(Candidate, FieldIndex, InEntityManager, InEntity))
-					{
-						Match = &Candidate;
-						break;
-					}
-				}
-				if (Match)
-				{
-					if (Match->Mode == ETraceMode::ByQuery)
-					{
-						const float Radius = Match->SectorTrace.Common.TraceRadius;
-						if (Radius > 0.0f)
-						{
-							return Radius;
-						}
-					}
-				}
-			}
+			return FieldRadius(*Field, InFallbackCm);
 		}
 #else
 		(void)InEntityManager; (void)InEntity; (void)FieldIndex;
@@ -171,33 +139,9 @@ namespace FogOfWarVision
 		float InFallbackDegrees)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		if (FieldIndex > 0 && InEntityManager.IsEntityActive(InEntity))
+		if (const auto* Field = FindField(InEntityManager, InEntity, FieldIndex))
 		{
-			const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InEntity);
-			if (FieldTraces)
-			{
-				// 按配置 FieldIndex 匹配，不按数组顺序。
-				const FFieldTrace* Match = nullptr;
-				for (const FFieldTrace& Candidate : FieldTraces->Traces)
-				{
-					if (PublishesVision(Candidate, FieldIndex, InEntityManager, InEntity))
-					{
-						Match = &Candidate;
-						break;
-					}
-				}
-				if (Match)
-				{
-					if (Match->Mode == ETraceMode::ByQuery)
-					{
-						const float Angle = Match->SectorTrace.Common.TraceAngle;
-						if (Angle > 0.0f)
-						{
-							return Angle;
-						}
-					}
-				}
-			}
+			return FieldAngle(*Field, InFallbackDegrees);
 		}
 #else
 		(void)InEntityManager; (void)InEntity; (void)FieldIndex;

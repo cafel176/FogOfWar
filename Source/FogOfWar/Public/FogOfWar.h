@@ -85,6 +85,10 @@ class FOGOFWAR_API AFogOfWar : public AActor
 public:
 	AFogOfWar();
 
+	/** 单个实体在指定场域的实时视野。与场景雾共用解析规则，不加渲染余量，不依赖全队雾层开启。 */
+	static bool TryGetEntityVisionSource(const FMassEntityManager& Manager, FMassEntityHandle Entity,
+		int32 FieldIndex, FFogVisionSource& OutSource);
+
 public:
 	/**
 	 * @brief       手动激活战争迷雾系统。

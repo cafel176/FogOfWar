@@ -9,10 +9,7 @@
 #include "FogOfWarFieldColorProvider.h"
 #include "Weather/MassBattleWeatherSubsystem.h"
 #include "FogOfWarVisionRadius.h"
-#if FOW_HAS_MASSBATTLE_TRACE
-#include "Fragments/FieldTrace.h"
-#include "Fragments/Communication.h"
-#endif
+#include "FogOfWarFieldVision.h"
 #include "Camera/CameraTypes.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -23,7 +20,9 @@
 #include "MassEntitySubsystem.h"
 #include "SceneFog/FogOfWarSceneViewExtension.h"
 #include "SceneViewExtension.h"
+#include "Processors/MassBattleGridUpdateProcessor.h"
 #include "Subsystems/MassBattleHashGridSubsystem.h"
+#include "Subsystems/MassBattleSubsystem.h"
 #include "Subsystems/MinimapDataSubsystem.h"
 #include "FogOfWarViewingTeamProvider.h"
 #include "HAL/PlatformTime.h"
@@ -107,8 +106,10 @@ namespace
 	 * 入参约定：x/y 为世界 XY，z 为生效揭雾半径（已含 SceneGpuVisionSourceRadiusPadding），w 未用。
 	 * 注意：等半径的两个源只有在完全同心（含同一位置重复出现的源）时才会互相判定为包含。
 	 */
-	bool IsDiscContainedIn(const FVector4f& InA, const FVector4f& InB)
+	bool IsDiscContainedIn(const FVector4f& InA, const FVector4f& InB, float OuterHalfAngleCos)
 	{
+		// 物理域和频段都可能是扇形。外接圆能包住目标，不代表扇形能包住它。
+		if (OuterHalfAngleCos < 1.f) return false;
 		const float RadiusDelta = InB.Z - InA.Z;
 		if (RadiusDelta < 0.0f)
 		{
@@ -221,7 +222,7 @@ namespace
 	 * 都调用这里，保证"谁能看见"的规则只有一份，不会在两条链路之间漂移。
 	 *
 	 * @param InEntityManager   实体管理器。
-	 * @param InAgentData       HashGrid 中的 Agent 数据（实体句柄 + 相对格心偏移）。
+	 * @param InEntity          视野源实体句柄。
 	 * @param InTeamIndex       队伍下标；INDEX_NONE 表示不按队伍过滤（全场并集）。
 	 * @param InRadiusPaddingCm 生效半径余量（AFogOfWar::SceneGpuVisionSourceRadiusPadding）。
 	 * @param OutRadiusCm       输出：生效揭雾半径 = SightRadius + 余量。
@@ -240,7 +241,7 @@ namespace
 	 */
 	bool TryGetVisionSourceRadius(
 		const FMassEntityManager& InEntityManager,
-		const FAgentGridData& InAgentData,
+		FMassEntityHandle InEntity,
 		int32 InTeamIndex,
 		float InRadiusPaddingCm,
 		float& OutRadiusCm,
@@ -256,13 +257,13 @@ namespace
 			*OutMaxLastCommandAge = 0.0f;
 		}
 
-		if (!InEntityManager.IsEntityActive(InAgentData.EntityHandle))
+		if (!InEntityManager.IsEntityActive(InEntity))
 		{
 			return false;
 		}
 
 		// ① 必须有视野碎片，且视距为正（SightRadius <= 0 视为不揭雾）。
-		const FMassVisionFragment* VisionFragment = InEntityManager.GetFragmentDataPtr<FMassVisionFragment>(InAgentData.EntityHandle);
+		const FMassVisionFragment* VisionFragment = InEntityManager.GetFragmentDataPtr<FMassVisionFragment>(InEntity);
 		if (!VisionFragment || VisionFragment->SightRadius <= 0.0f)
 		{
 			return false;
@@ -273,7 +274,7 @@ namespace
 		//    需要过滤或需要回传队伍下标时才读队伍碎片，避免给 GPU 那条热路径增加无谓开销。
 		if (InTeamIndex != INDEX_NONE || OutTeamIndex != nullptr)
 		{
-			const FOW_TEAM_FRAGMENT* TeamFragment = InEntityManager.GetFragmentDataPtr<FOW_TEAM_FRAGMENT>(InAgentData.EntityHandle);
+			const FOW_TEAM_FRAGMENT* TeamFragment = InEntityManager.GetFragmentDataPtr<FOW_TEAM_FRAGMENT>(InEntity);
 			const int32 AgentTeamIndex = TeamFragment ? FOW_GET_TEAM_INDEX(*TeamFragment) : INDEX_NONE;
 
 			if (OutTeamIndex)
@@ -291,11 +292,12 @@ namespace
 		float SightRadius = VisionFragment->SightRadius;
 		if (const auto* Weather = UMassBattleWeatherSubsystem::Get(InEntityManager.GetWorld()))
 		{
-			if (const auto* Effect = Weather->FindEffect(InAgentData.EntityHandle))
+			if (const auto* Effect = Weather->FindEffect(InEntity))
 			{
 				SightRadius *= Effect->Sight;
 			}
 		}
+		if (!FMath::IsFinite(SightRadius) || SightRadius <= 0.0f) return false;
 		OutRadiusCm = SightRadius + InRadiusPaddingCm;
 		if (OutSightRadiusCm)
 		{
@@ -309,7 +311,7 @@ namespace
 		{
 			FVector2D ForwardDir(1.0, 0.0);
 			float HalfAngleCos = 2.0f;
-			TryGetVisionSector(VisionFragment, InEntityManager, InAgentData.EntityHandle, ForwardDir, HalfAngleCos);
+			TryGetVisionSector(VisionFragment, InEntityManager, InEntity, ForwardDir, HalfAngleCos);
 
 			if (OutForwardDir)
 			{
@@ -330,7 +332,7 @@ namespace
 	 */
 	bool TryGetFieldVisionSourceRadius(
 		const FMassEntityManager& InEntityManager,
-		const FAgentGridData& InAgentData,
+		FMassEntityHandle InEntity,
 		int32 InFieldIndex,
 		int32 InTeamIndex,
 		float InRadiusPaddingCm,
@@ -343,29 +345,7 @@ namespace
 		EMassBattleFogSensor* OutSensor = nullptr)
 	{
 #if FOW_HAS_MASSBATTLE_TRACE
-		// InFieldIndex 是场域编号（= CurrentField），按 FFieldTrace::FieldIndex 匹配。
-		if (InFieldIndex <= 0 || !InEntityManager.IsEntityActive(InAgentData.EntityHandle))
-		{
-			return false;
-		}
-
-		const FFieldTraces* FieldTraces = InEntityManager.GetFragmentDataPtr<FFieldTraces>(InAgentData.EntityHandle);
-		if (!FieldTraces)
-		{
-			return false;
-		}
-		const FFieldTrace* MatchedFieldTrace = nullptr;
-		for (const FFieldTrace& Candidate : FieldTraces->Traces)
-		{
-			// 接收友军探测结果的扇区只限定索敌范围，不能自行揭雾。
-			const FCommunication* Radio = Candidate.bUseCommunicationBand
-				? InEntityManager.GetFragmentDataPtr<FCommunication>(InAgentData.EntityHandle) : nullptr;
-			if (!Candidate.bRequireSharedDetection && Candidate.ResolveFieldIndex(Radio ? Radio->FieldIndex : 1) == InFieldIndex)
-			{
-				MatchedFieldTrace = &Candidate;
-				break;
-			}
-		}
+		const auto* MatchedFieldTrace = FogOfWarVision::FindField(InEntityManager, InEntity, InFieldIndex);
 		if (!MatchedFieldTrace)
 		{
 			return false;
@@ -394,7 +374,7 @@ namespace
 
 		if (InTeamIndex != INDEX_NONE || OutTeamIndex != nullptr)
 		{
-			const FOW_TEAM_FRAGMENT* TeamFragment = InEntityManager.GetFragmentDataPtr<FOW_TEAM_FRAGMENT>(InAgentData.EntityHandle);
+			const FOW_TEAM_FRAGMENT* TeamFragment = InEntityManager.GetFragmentDataPtr<FOW_TEAM_FRAGMENT>(InEntity);
 			const int32 AgentTeamIndex = TeamFragment ? FOW_GET_TEAM_INDEX(*TeamFragment) : INDEX_NONE;
 			if (OutTeamIndex)
 			{
@@ -408,16 +388,15 @@ namespace
 
 		const UMinimapDataSubsystem* MinimapSubsystem = UMinimapDataSubsystem::Get();
 		const float FallbackRadius = MinimapSubsystem ? MinimapSubsystem->DefaultMassBattleSightRadius : 1024.0f;
-		float SightRadius = FogOfWarVision::ResolveFieldSightRadiusCm(
-			InEntityManager, InAgentData.EntityHandle, InFieldIndex, FallbackRadius);
+		float SightRadius = FogOfWarVision::FieldRadius(*MatchedFieldTrace, FallbackRadius);
 		if (const auto* Weather = UMassBattleWeatherSubsystem::Get(InEntityManager.GetWorld()))
 		{
-			if (const auto* Effect = Weather->FindEffect(InAgentData.EntityHandle))
+			if (const auto* Effect = Weather->FindEffect(InEntity))
 			{
 				SightRadius *= Effect->FieldScale(MatchedFieldTrace->bTraceFriendly);
 			}
 		}
-		if (SightRadius <= 0.0f)
+		if (!FMath::IsFinite(SightRadius) || SightRadius <= 0.0f)
 		{
 			return false;
 		}
@@ -430,13 +409,12 @@ namespace
 
 		if (OutForwardDir || OutHalfAngleCos)
 		{
-			const float SightAngleDegrees = FogOfWarVision::ResolveFieldSightAngleDegrees(
-				InEntityManager, InAgentData.EntityHandle, InFieldIndex, 360.0f);
+			const float SightAngleDegrees = FogOfWarVision::FieldAngle(*MatchedFieldTrace, 360.0f);
 
 			FVector2D ForwardDir(1.0, 0.0);
 			float HalfAngleCos = 2.0f;
 			TryResolveVisionSectorFromAngle(
-				SightAngleDegrees, InEntityManager, InAgentData.EntityHandle, ForwardDir, HalfAngleCos);
+				SightAngleDegrees, InEntityManager, InEntity, ForwardDir, HalfAngleCos);
 
 			if (OutForwardDir)
 			{
@@ -449,7 +427,7 @@ namespace
 		}
 		return true;
 #else
-		(void)InEntityManager; (void)InAgentData; (void)InFieldIndex; (void)InTeamIndex; (void)InRadiusPaddingCm;
+		(void)InEntityManager; (void)InEntity; (void)InFieldIndex; (void)InTeamIndex; (void)InRadiusPaddingCm;
 		(void)OutRadiusCm; (void)OutTeamIndex; (void)OutSightRadiusCm; (void)OutForwardDir; (void)OutHalfAngleCos; (void)OutMaxLastCommandAge; (void)OutSensor;
 		return false;
 #endif
@@ -461,7 +439,7 @@ namespace
 	 */
 	bool TryGetActiveVisionSource(
 		const FMassEntityManager& InEntityManager,
-		const FAgentGridData& InAgentData,
+		FMassEntityHandle InEntity,
 		int32 InCurrentField,
 		int32 InTeamIndex,
 		float InRadiusPaddingCm,
@@ -476,13 +454,116 @@ namespace
 		if (InCurrentField <= 0)
 		{
 			return TryGetVisionSourceRadius(
-				InEntityManager, InAgentData, InTeamIndex, InRadiusPaddingCm,
+				InEntityManager, InEntity, InTeamIndex, InRadiusPaddingCm,
 				OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge);
 		}
 		return TryGetFieldVisionSourceRadius(
-			InEntityManager, InAgentData, InCurrentField, InTeamIndex, InRadiusPaddingCm,
+			InEntityManager, InEntity, InCurrentField, InTeamIndex, InRadiusPaddingCm,
 			OutRadiusCm, OutTeamIndex, OutSightRadiusCm, OutForwardDir, OutHalfAngleCos, OutMaxLastCommandAge, OutSensor);
 	}
+
+	struct FResolvedVisionSource
+	{
+		FFogVisionSource Shape;
+		FVector Position;
+		int32 Team = INDEX_NONE;
+		float MaxLastCommandAge = 0.f;
+		EMassBattleFogSensor Sensor = EMassBattleFogSensor::Physical;
+	};
+
+	// 局部于一次完整遍历，不跨帧、跨队或跨场域复用。按完整句柄区分复用同一索引的实体。
+	struct FVisionGridPass
+	{
+		TSet<FMassEntityHandle> Seen;
+		int32 VisitedCells = 0;
+		int32 VisitedAgents = 0;
+
+		bool FirstVisit(const FAgentGridData& Agent)
+		{
+			if (!Agent.bMultiCell) return true;
+			if (Seen.Contains(Agent.EntityHandle)) return false;
+			Seen.Add(Agent.EntityHandle);
+			return true;
+		}
+
+		// 登记表只提供成员资格。位置、朝向、队伍、频段和天气每次重新读取。
+		template<typename FVisit>
+		void ForEach(const UMassBattleHashGridSubsystem& Grid, const FMassEntityManager& Manager,
+			int32 Field, int32 Team, float Padding, int32 Limit, FVisit&& Visit)
+		{
+			const auto Resolve = [&](FMassEntityHandle Entity, const FHashGridAgentCell* Cell, const FAgentGridData* Data)
+			{
+				FResolvedVisionSource Source;
+				auto& Shape = Source.Shape;
+				if (!TryGetActiveVisionSource(Manager, Entity, Field, Team, Padding, Shape.RadiusCm,
+					&Source.Team, &Shape.SightRadiusCm, &Shape.ForwardDir, &Shape.HalfAngleCos,
+					&Source.MaxLastCommandAge, &Source.Sensor)) return;
+
+				if (const auto* Position = Manager.GetFragmentDataPtr<FOW_LOCATION_FRAGMENT>(Entity))
+				{
+					Source.Position = FOW_GET_LOCATION(*Position);
+				}
+				else if (Cell && Data)
+				{
+					Source.Position = Cell->CellLocation + Data->GetRelativeLocation();
+				}
+				else return;
+				if (Source.Position.ContainsNaN()) return;
+				Shape.WorldLocation = FVector2D(Source.Position);
+				Visit(Source, Cell);
+			};
+
+			// 超出预算时继续按原始格顺序分配名额，避免因登记表顺序变化而影响截断结果。
+			const auto* Battle = UMassBattleSubsystem::GetPtr(Grid.GetWorld());
+			const auto* Update = Battle ? Battle->GetGridUpdateProcessor() : nullptr;
+			TConstArrayView<FMassEntityHandle> Registered;
+			if (Update && Update->TryGetRegisteredAgents(Grid, Registered) && (Limit <= 0 || Registered.Num() <= Limit))
+			{
+				VisitedAgents = Registered.Num();
+				for (const auto Entity : Registered) Resolve(Entity, nullptr, nullptr);
+				return;
+			}
+
+			for (const auto& Pair : Grid.AgentGrid)
+			{
+				if (!Pair.Value.IsValid()) continue;
+				const auto& Block = *Pair.Value;
+				for (TConstSetBitIterator<> It(Block.OccupiedCells.OccupiedCellBitArray); It; ++It)
+				{
+					const auto& Cell = Block.Cells[It.GetIndex()];
+					++VisitedCells;
+					VisitedAgents += Cell.Agents.Num();
+					for (const auto& Data : Cell.Agents)
+					{
+						if (FirstVisit(Data)) Resolve(Data.EntityHandle, &Cell, &Data);
+					}
+				}
+			}
+		}
+	};
+
+	// CPU 消费方按真实视距判断，既不受 GPU 容量限制，也不受视口裁剪或格内包含剔除影响。
+	bool PublishCpuSource(TArray<FVector4f>& Circles, TArray<FVector4f>& Dirs, const FVector4f& Circle,
+		const FVector4f& Direction, int32 GpuRemaining)
+	{
+		Circles.Add(Circle);
+		Dirs.Add(Direction);
+		return GpuRemaining > 0;
+	}
+}
+
+bool AFogOfWar::TryGetEntityVisionSource(const FMassEntityManager& Manager, FMassEntityHandle Entity,
+	int32 FieldIndex, FFogVisionSource& OutSource)
+{
+	if (!TryGetActiveVisionSource(Manager, Entity, FieldIndex, INDEX_NONE, 0.f, OutSource.RadiusCm,
+		nullptr, &OutSource.SightRadiusCm, &OutSource.ForwardDir, &OutSource.HalfAngleCos))
+	{
+		return false;
+	}
+	const auto* Location = Manager.GetFragmentDataPtr<FOW_LOCATION_FRAGMENT>(Entity);
+	if (!Location) return false;
+	OutSource.WorldLocation = FVector2D(FOW_GET_LOCATION(*Location));
+	return OutSource.SightRadiusCm > 0.f && FMath::IsFinite(OutSource.SightRadiusCm) && !OutSource.WorldLocation.ContainsNaN();
 }
 
 AFogOfWar::AFogOfWar()
@@ -729,8 +810,6 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	CpuVisionSourceDirs.Reset();
 	SceneGpuVisionSourceDirs.Reset();
 
-	int32 VisitedCells = 0;
-	int32 VisitedAgents = 0;
 
 	// ---- 闸门 2：本插件总开关 + Mass 子系统可用性（World 为空即总开关关闭）----
 	UWorld* World = bEnableSceneGpuVisionSources ? GetWorld() : nullptr;
@@ -795,171 +874,59 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	const float RenderPadding = CurrentField > 0 && CVarBandOverlay.GetValueOnGameThread() > 0
 		? 0.f : SceneGpuVisionSourceRadiusPadding;
 
-	// 单格内的候选视野源：逐格复用同一块内存，避免每格一次分配。它只服务于"圆盘包含剔除"，
-	// 通过剔除的候选才收进本帧清单。CellDirs 与 CellSources **同索引、同增删**：扇形参数必须
-	// 跟着自己的源一起被包含剔除回收，否则两条数组会错位（源 A 用上源 B 的朝向）。
-	TArray<FVector4f> CellSources;
-	TArray<FVector4f> CellDirs;
-
 	const double CollectStartTime = FPlatformTime::Seconds();
-	auto UploadCellVisionSources = [this, SafeMaxSources, ViewingTeamIndex, CurrentField, RenderPadding, &EntityManager, &VisitedCells, &VisitedAgents, &ViewCullPlanes, bUseViewCulling, &CulledSources, &ContainedSources, &CellSources, &CellDirs](const FHashGridAgentCell& Cell)
+	FVisionGridPass Pass;
+	const FHashGridAgentCell* PreviousCell = nullptr;
+	int32 CellStart = 0;
+	Pass.ForEach(*HashGrid, EntityManager, CurrentField, ViewingTeamIndex, RenderPadding, SafeMaxSources,
+		[&](const FResolvedVisionSource& Source, const FHashGridAgentCell* Cell)
 	{
-		if (SceneGpuVisionSources.Num() >= SafeMaxSources)
+		const auto& Shape = Source.Shape;
+		const FVector4f CpuCircle(static_cast<float>(Source.Position.X), static_cast<float>(Source.Position.Y),
+			Shape.SightRadiusCm, Source.MaxLastCommandAge);
+		const float Sensor = static_cast<float>(Source.Sensor);
+		const FVector4f CpuDir = Shape.HalfAngleCos < 1.f
+			? FVector4f(static_cast<float>(Shape.ForwardDir.X), static_cast<float>(Shape.ForwardDir.Y), Shape.HalfAngleCos, Sensor)
+			: FVector4f(0.f, 0.f, 2.f, Sensor);
+		if (!PublishCpuSource(CpuVisionSourceCircles, CpuVisionSourceDirs, CpuCircle, CpuDir,
+			SafeMaxSources - SceneGpuVisionSources.Num())) return;
+
+		if (bUseViewCulling && !IsVisionSourcePossiblyVisible(ViewCullPlanes, Source.Position,
+			Shape.RadiusCm + VisionSourceCullExtraMarginCm))
 		{
+			++CulledSources;
 			return;
 		}
 
-		VisitedCells++;
-		CellSources.Reset();
-		CellDirs.Reset();  // 必须与 CellSources 同步清空：跨格残留会让扇形参数与源错位
-		for (const FAgentGridData& AgentData : Cell.Agents)
+		const FVector4f Candidate(CpuCircle.X, CpuCircle.Y, Shape.RadiusCm, 0.f);
+		const FVector4f Direction(CpuDir.X, CpuDir.Y, CpuDir.Z, 0.f);
+		// 登记表下每个源只有一条记录且都能装入 GPU。仅旧网格路径在格内剔除被全圆包含的源。
+		if (Cell)
 		{
-			VisitedAgents++;
-
-			// 本格已收下的候选 + 已收进清单的源，合起来不得超过容量。
-			if (SceneGpuVisionSources.Num() + CellSources.Num() >= SafeMaxSources)
+			if (Cell != PreviousCell)
 			{
-				break;
+				PreviousCell = Cell;
+				CellStart = SceneGpuVisionSources.Num();
 			}
-
-			// 视野源规则（有效性 + 队伍过滤 + 半径余量）统一收敛在 TryGetVisionSourceRadius 内，
-			// 与 CPU 侧逐队收集共用同一份规则；这里只负责"筛选 + 写进 GPU 缓冲 + 计数"。
-			// 队伍过滤直接用 ViewingTeamIndex：走到这里它必定是一个具体队伍（观察者/管理员已在函数
-			// 开头返回，不会收集任何源），因此不存在"按 INDEX_NONE 过滤 = 不过滤"那种歧义。
-			float UploadRadius = 0.0f;
-			float SightRadiusCm = 0.0f;
-			// 扇形参数与半径在同一次判定里取回：朝向碎片的读取与"要不要读"的决策都收在
-			// TryGetVisionSourceRadius 内部，这里不再单独查一次碎片（见该函数的参数说明）。
-			FVector2D SectorForward(1.0, 0.0);
-			float SectorHalfAngleCos = 2.0f;
-			float SourceMaxLastCommandAge = 0.0f;
-			EMassBattleFogSensor Sensor = EMassBattleFogSensor::Physical;
-			if (!TryGetActiveVisionSource(
-				EntityManager,
-				AgentData,
-				CurrentField,
-				ViewingTeamIndex,
-				RenderPadding,
-				UploadRadius,
-				/*OutTeamIndex=*/nullptr,
-				&SightRadiusCm,
-				&SectorForward,
-				&SectorHalfAngleCos,
-				&SourceMaxLastCommandAge, &Sensor))
+			for (int32 I = SceneGpuVisionSources.Num() - 1; I >= CellStart; --I)
 			{
-				continue;
-			}
-
-			const FVector WorldLocation = Cell.CellLocation + AgentData.GetRelativeLocation();
-
-			// 同一批源也发布给 CPU（MassBattle 的视野源查询集），供渲染/音频侧逐帧判"看不见就遮"。
-			//
-			// ① 用**未加余量的真实视距**（SightRadiusCm），与地图可见层的口径一致 —— 余量是给投影/抖动
-			//    留的缓冲，拿它判可见性等于凭空放大视野；
-			// ② 排在**视图剔除之前**：被剔除的源不可能影响任何输出像素（对 GPU 场而言），但对"某点在不在
-			//    视野内"这个问题它们依然有效，保留只会多判一点可见 —— 方向安全（宁可多画，不要凭空少画）；
-			// ③ 扇形参数直接复用同一次解析的结果：GPU 场与 CPU 判定用的是同一个形状，不会各判一套；
-			// CPU only. Keep the sensor identity per shape so overlapping RF and radar sectors differ.
-			const float SensorId = static_cast<float>(Sensor);
-			CpuVisionSourceCircles.Add(FVector4f(
-				static_cast<float>(WorldLocation.X), static_cast<float>(WorldLocation.Y),
-				SightRadiusCm, SourceMaxLastCommandAge));
-			CpuVisionSourceDirs.Add((SectorHalfAngleCos < 1.0f)
-				? FVector4f(
-					static_cast<float>(SectorForward.X), static_cast<float>(SectorForward.Y),
-					SectorHalfAngleCos, SensorId)
-				: FVector4f(0.0f, 0.0f, 2.0f, SensorId));
-
-			// 视图剔除。必须排在"上限截断"之前：若先截断，完全落在屏幕外的源会先占满
-			// MaxSceneGpuVisionSources 的名额，把屏幕内的源挤出去，画面直接丢视野。
-			// 半径计入判定，是因为圆心在视锥外、圆本身仍压进屏幕的源依然有贡献。
-			if (bUseViewCulling
-				&& !IsVisionSourcePossiblyVisible(ViewCullPlanes, WorldLocation, UploadRadius + VisionSourceCullExtraMarginCm))
-			{
-				CulledSources++;
-				continue;
-			}
-
-			const FVector4f Candidate(static_cast<float>(WorldLocation.X), static_cast<float>(WorldLocation.Y), UploadRadius, 0.0f);
-
-			// 扇形参数：张角与朝向由 TryGetVisionSourceRadius → TryGetVisionSector 一并解析
-			// （与 CPU 侧探索层共用同一份"揭雾形状"实现，两条链路不会各判一套）。
-			// 哨兵约定：HalfAngleCos >= 1 = 全向（张角 >= 360 / <= 0），写 (0, 0, 2) ——
-			// 着色器看到 Dir.z >= 1 就整段跳过方向判定，行为与旧的圆形揭雾完全一致。
-			const FVector4f CandidateDir = (SectorHalfAngleCos < 1.0f)
-				? FVector4f(
-					static_cast<float>(SectorForward.X), static_cast<float>(SectorForward.Y),
-					SectorHalfAngleCos, 0.0f)
-				: FVector4f(0.0f, 0.0f, 2.0f, 0.0f);
-
-			// 圆盘包含剔除（判据见 IsDiscContainedIn，集合等价、零画面误差）：
-			// ① 本格已收下的某个候选包含本候选 → 本候选整条丢掉；
-			// ② 本候选包含本格已收下的某个候选 → 把被包含的那条回收（它已无必要保留）。
-			// 搜索范围就是同一个 HashGrid 格（250cm 量级），覆盖"单位挤在一起 / 单位贴着自己的建筑"
-			// 这类最常见的重叠；跨格的大圆包小圆不会被这次剔除发现 —— 这不影响正确性（被删掉的源一定
-			// 是冗余的），只影响收益上限。
-			// 频段扇形的外接圆不等于其覆盖面，只有全向源才能据此剔除别的源。物理域保留原行为。
-			bool bContained = false;
-			for (int32 KeptIndex = CellSources.Num() - 1; KeptIndex >= 0; --KeptIndex)
-			{
-				const FVector4f& Kept = CellSources[KeptIndex];
-				if ((CurrentField == 0 || CellDirs[KeptIndex].Z >= 1.f) && IsDiscContainedIn(Candidate, Kept))
+				const auto& Kept = SceneGpuVisionSources[I];
+				if (IsDiscContainedIn(Candidate, Kept, SceneGpuVisionSourceDirs[I].Z))
 				{
-					bContained = true;
-					break;
+					++ContainedSources;
+					return;
 				}
-				if ((CurrentField == 0 || CandidateDir.Z >= 1.f) && IsDiscContainedIn(Kept, Candidate))
+				if (IsDiscContainedIn(Kept, Candidate, Direction.Z))
 				{
-					CellSources.RemoveAtSwap(KeptIndex);
-					CellDirs.RemoveAtSwap(KeptIndex);
+					SceneGpuVisionSources.RemoveAtSwap(I, EAllowShrinking::No);
+					SceneGpuVisionSourceDirs.RemoveAtSwap(I, EAllowShrinking::No);
+					++ContainedSources;
 				}
 			}
-
-			if (bContained)
-			{
-				ContainedSources++;
-				continue;
-			}
-
-			CellSources.Add(Candidate);
-			CellDirs.Add(CandidateDir);
 		}
-
-		// 通过两道剔除的格内候选按遍历顺序收进清单。顺序无要求：散射时重叠圆盘之间取并集，
-		// 与先后无关。两条数组必须同时追加，保持同索引。
-		for (int32 SourceIndex = 0; SourceIndex < CellSources.Num(); ++SourceIndex)
-		{
-			if (SceneGpuVisionSources.Num() >= SafeMaxSources)
-			{
-				break;
-			}
-			SceneGpuVisionSources.Add(CellSources[SourceIndex]);
-			SceneGpuVisionSourceDirs.Add(CellDirs[SourceIndex]);
-		}
-	};
-
-	for (const TPair<FIntVector, TSharedPtr<FAgentGridBlock>>& BlockPair : HashGrid->AgentGrid)
-	{
-		if (SceneGpuVisionSources.Num() >= SafeMaxSources)
-		{
-			break;
-		}
-		if (!BlockPair.Value.IsValid())
-		{
-			continue;
-		}
-
-		const FAgentGridBlock& Block = *BlockPair.Value;
-		for (TConstSetBitIterator<> CellIt(Block.OccupiedCells.OccupiedCellBitArray); CellIt; ++CellIt)
-		{
-			if (SceneGpuVisionSources.Num() >= SafeMaxSources)
-			{
-				break;
-			}
-
-			UploadCellVisionSources(Block.Cells[CellIt.GetIndex()]);
-		}
-	}
+		SceneGpuVisionSources.Add(Candidate);
+		SceneGpuVisionSourceDirs.Add(Direction);
+	});
 	const float CollectMs = static_cast<float>((FPlatformTime::Seconds() - CollectStartTime) * 1000.0);
 
 	// 把清单交给渲染线程：一次加锁交换，游戏线程不碰任何图形资源。
@@ -976,10 +943,10 @@ void AFogOfWar::UpdateSceneGpuVisionSources()
 	UploadSceneGpuVisionSources(/*bSceneFogActive=*/true);
 	const float UploadMs = static_cast<float>((FPlatformTime::Seconds() - UploadStartTime) * 1000.0);
 
-	if (bEnableSceneGpuVisionPerformanceStats)
+	if (bEnableSceneGpuVisionPerformanceStats && (bWriteSceneGpuVisionPerformanceCsv || bLogSceneGpuVisionPerformanceToOutputLog))
 	{
 		const float TotalMs = static_cast<float>((FPlatformTime::Seconds() - TotalStartTime) * 1000.0);
-		RecordSceneGpuVisionPerfStats(TotalMs, CollectMs, UploadMs, VisitedCells, VisitedAgents, CulledSources, ContainedSources, SourceCount);
+		RecordSceneGpuVisionPerfStats(TotalMs, CollectMs, UploadMs, Pass.VisitedCells, Pass.VisitedAgents, CulledSources, ContainedSources, SourceCount);
 	}
 }
 
@@ -1133,7 +1100,14 @@ void AFogOfWar::UploadSceneGpuVisionSources(bool bSceneFogActive)
 		// 本帧的视野源集（内部构建索引，每帧一次）：消费方（Agent/FX 渲染处理器）据此逐帧判
 		// "敌方单位/特效该不该画"。它与上面的 bEnabled 是一对 —— 只有真的在画雾时才发布，
 		// 否则消费方会因为"没有源"而把所有敌人藏起来（画面上却没有雾）。
-		FMassBattleFogVisionFieldProvider::SetVisionSources(CpuVisionSourceCircles, CpuVisionSourceDirs);
+		if (Snapshot.bEnabled)
+		{
+			FMassBattleFogVisionFieldProvider::SetVisionSources(CpuVisionSourceCircles, CpuVisionSourceDirs);
+		}
+		else
+		{
+			FMassBattleFogVisionFieldProvider::ClearVisionSources();
+		}
 	}
 
 	// 清单本身会被交换走，换回来的是上一帧用过的缓冲（见调用方开头的 Reset）。
@@ -1183,75 +1157,23 @@ int32 AFogOfWar::CollectVisionSourcesByTeam(TArray<TArray<FFogVisionSource>>& Ou
 	// 把"丢了多少"记下来并限频告警，避免这种精度损失被性能数字掩盖。
 	int32 TruncatedSources = 0;
 
+	FVisionGridPass Pass;
 	int32 TotalSources = 0;
-	for (const TPair<FIntVector, TSharedPtr<FAgentGridBlock>>& BlockPair : HashGrid->AgentGrid)
+	Pass.ForEach(*HashGrid, EntityManager, ActiveField, INDEX_NONE, SceneGpuVisionSourceRadiusPadding, TeamSourceLimit,
+		[&](const FResolvedVisionSource& Source, const FHashGridAgentCell*)
 	{
-		if (!BlockPair.Value.IsValid())
+		if (OutHighestTeamIndexSeen) *OutHighestTeamIndexSeen = FMath::Max(*OutHighestTeamIndexSeen, Source.Team);
+		if (!OutSourcesByTeam.IsValidIndex(Source.Team)) return;
+
+		auto& TeamSources = OutSourcesByTeam[Source.Team];
+		if (TeamSourceLimit > 0 && TeamSources.Num() >= TeamSourceLimit)
 		{
-			continue;
+			++TruncatedSources;
+			return;
 		}
-
-		const FAgentGridBlock& Block = *BlockPair.Value;
-		for (TConstSetBitIterator<> CellIt(Block.OccupiedCells.OccupiedCellBitArray); CellIt; ++CellIt)
-		{
-			const FHashGridAgentCell& Cell = Block.Cells[CellIt.GetIndex()];
-			for (const FAgentGridData& AgentData : Cell.Agents)
-			{
-				// 先按"不过滤队伍"的规则判定，拿到该 Agent 的队伍下标后再决定落哪个桶：
-				// 越界队伍因此也能被计入 OutHighestTeamIndexSeen（自检用），而不是被静默丢弃。
-				int32 AgentTeamIndex = INDEX_NONE;
-				float RadiusCm = 0.0f;
-				float SightRadiusCm = 0.0f;
-				FVector2D SectorForward(1.0, 0.0);
-				float SectorHalfAngleCos = 2.0f;
-				if (!TryGetActiveVisionSource(
-					EntityManager,
-					AgentData,
-					ActiveField,
-					INDEX_NONE,
-					SceneGpuVisionSourceRadiusPadding,
-					RadiusCm,
-					&AgentTeamIndex,
-					&SightRadiusCm,
-					&SectorForward,
-					&SectorHalfAngleCos))
-				{
-					continue;
-				}
-
-				if (OutHighestTeamIndexSeen && AgentTeamIndex > *OutHighestTeamIndexSeen)
-				{
-					*OutHighestTeamIndexSeen = AgentTeamIndex;
-				}
-
-				// 越界队伍 / 无队伍碎片：不落桶。
-				if (!OutSourcesByTeam.IsValidIndex(AgentTeamIndex))
-				{
-					continue;
-				}
-
-				// 每队各自受 MaxCpuVisionSourcesPerTeam 约束；默认 0 = 不限，因此常态下这里不会截断。
-				TArray<FFogVisionSource>& TeamSources = OutSourcesByTeam[AgentTeamIndex];
-				if (TeamSourceLimit > 0 && TeamSources.Num() >= TeamSourceLimit)
-				{
-					++TruncatedSources; // ★【诊断】本队名额已满（仅在显式设了 CPU 侧保险丝时可能发生）
-					continue;
-				}
-
-				const FVector WorldLocation = Cell.CellLocation + AgentData.GetRelativeLocation();
-
-				FFogVisionSource& Out = TeamSources.AddDefaulted_GetRef();
-				Out.WorldLocation = FVector2D(WorldLocation.X, WorldLocation.Y);
-				Out.RadiusCm = RadiusCm;
-				Out.SightRadiusCm = SightRadiusCm;
-				// 揭雾形状随源一起交给 CPU 消费者（探索层 / 可见层都要按同一形状裁剪，
-				// 否则画面上看不见的地方会被 CPU 侧标成"已探索 / 可见"）。
-				Out.ForwardDir = SectorForward;
-				Out.HalfAngleCos = SectorHalfAngleCos;
-				++TotalSources;
-			}
-		}
-	}
+		TeamSources.Add(Source.Shape);
+		++TotalSources;
+	});
 
 	// ★【诊断】截断告警（限频 10s，避免每次刷新都刷屏）：把"静默丢数据"变成一条明确记录。
 	// 本函数在刷新路径上每次调用一次（本工程约每 2s），限频后最多每 10s 一条。
@@ -1294,7 +1216,10 @@ void AFogOfWar::RecordSceneGpuVisionPerfStats(float TotalMs, float CollectMs, fl
 	}
 
 	const double CurrentTime = World->GetTimeSeconds();
-	if (CurrentTime - SceneGpuVisionPerfLastFlushTime >= SceneGpuVisionPerformanceLogInterval)
+	// CSV 为同步追加，避免误把统计周期设成 0 后每帧写盘。
+	const float Interval = bWriteSceneGpuVisionPerformanceCsv ? FMath::Max(1.f, SceneGpuVisionPerformanceLogInterval)
+		: SceneGpuVisionPerformanceLogInterval;
+	if (CurrentTime - SceneGpuVisionPerfLastFlushTime >= Interval)
 	{
 		FlushSceneGpuVisionPerfStats(CurrentTime);
 	}
@@ -1354,3 +1279,36 @@ void AFogOfWar::AppendSceneGpuVisionPerfCsvLine(const FString& CsvColumns) const
 	Output += FString::Printf(TEXT("%.3f,SceneGpuVisionAvg,%s\n"), GetWorld()->GetTimeSeconds(), *CsvColumns);
 	FFileHelper::SaveStringToFile(Output, *FilePath, FFileHelper::EEncodingOptions::AutoDetect, &IFileManager::Get(), FILEWRITE_Append);
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFogOfWarGridSourcesTest, "MassBattle.Fog.GridSources",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFogOfWarGridSourcesTest::RunTest(const FString&)
+{
+	FAgentGridData Agent;
+	Agent.bMultiCell = 1;
+	Agent.EntityHandle = FMassEntityHandle(41, 7);
+	FVisionGridPass Pass;
+	TestTrue(TEXT("First registration contributes"), Pass.FirstVisit(Agent));
+	TestFalse(TEXT("A second cell cannot duplicate the same agent"), Pass.FirstVisit(Agent));
+	TestTrue(TEXT("Independent scan does not inherit previous visits"), FVisionGridPass().FirstVisit(Agent));
+	Agent.EntityHandle = FMassEntityHandle(41, 8);
+	TestTrue(TEXT("Reused slot is a new source"), Pass.FirstVisit(Agent));
+
+	const FVector4f Inner(0, 0, 10, 0), Outer(0, 0, 20, 0);
+	TestFalse(TEXT("A sector cannot hide the opposite half of a smaller source"), IsDiscContainedIn(Inner, Outer, .5f));
+	TestTrue(TEXT("An enclosing disc can remove a smaller source"), IsDiscContainedIn(Inner, Outer, 2.f));
+	TestFalse(TEXT("Partial overlap survives"), IsDiscContainedIn(FVector4f(11, 0, 10, 0), Outer, 2.f));
+
+	TArray<FVector4f> Circles, Dirs;
+	const FVector4f Sensor(1.f, 0.f, .5f, static_cast<float>(EMassBattleFogSensor::Detector));
+	TestTrue(TEXT("One free GPU slot"), PublishCpuSource(Circles, Dirs, Inner, Sensor, 1));
+	TestFalse(TEXT("Full GPU buffer"), PublishCpuSource(Circles, Dirs, Outer, Sensor, 0));
+	TestTrue(TEXT("CPU retains both sources and sensor metadata"), Circles.Num() == 2 && Dirs.Num() == 2 &&
+		Circles.Last() == Outer && Dirs.Last() == Sensor);
+	return true;
+}
+#endif
